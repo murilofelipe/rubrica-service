@@ -75,8 +75,9 @@ class Repository(Protocol):
 
 @dataclass(frozen=True)
 class RequestContext:
-    """O que a camada HTTP sabe sobre quem assina e o caso de uso grava como evidência."""
+    """Quem opera (`client` = `iss` do integrador) e a evidência de rede que ele repassou."""
 
+    client: str
     ip: str
     user_agent: str
     now: datetime

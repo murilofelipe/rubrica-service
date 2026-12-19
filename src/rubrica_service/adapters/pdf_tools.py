@@ -76,6 +76,7 @@ class PypdfReportlabTools:
                 ["Assinou em", _fmt(s.signed_at)],
                 ["Endereço IP", s.ip or "-"],
                 ["Navegador", s.user_agent or "-"],
+                ["IP e navegador atestados por", f"{s.attested_by or '-'} (sistema integrador)"],
                 ["Método", f"{s.method} (código enviado por e-mail)"],
                 ["Texto de aceite", f"versão {s.accept_text_version}"],
                 ["Nome digitado", s.signed_name or "-"],

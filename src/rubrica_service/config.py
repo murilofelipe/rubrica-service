@@ -25,7 +25,6 @@ class Settings:
     ambiente: str  # local | teste | alpha | beta | producao
     database_url: str = field(default="", repr=False)
     pdf_encryption_key: bytes = field(default=b"", repr=False)  # 32 bytes (AES-256-GCM)
-    public_base_url: str = ""  # base dos links de assinatura, ex.: https://assinar.exemplo.com
     # (cliente, PEMs das chaves públicas Ed25519 aceitas; várias permitem rotação sem janela)
     service_public_keys: tuple[tuple[str, tuple[str, ...]], ...] = ()
     callback_secrets: tuple[tuple[str, str], ...] = field(default=(), repr=False)
@@ -33,7 +32,6 @@ class Settings:
     email_provider_token: str = field(default="", repr=False)
     email_from: str = ""
     email_from_name: str = "Rubrica"
-    trust_proxy: bool = False
     max_body_bytes: int = 14_680_064  # 14 MiB: PDF de 10 MiB vira ~13,4 MiB em base64
 
     @classmethod
@@ -42,14 +40,12 @@ class Settings:
             ambiente=os.getenv("AMBIENTE", "local"),
             database_url=os.getenv("DATABASE_URL", ""),
             pdf_encryption_key=_parse_key(os.getenv("PDF_ENCRYPTION_KEY")),
-            public_base_url=os.getenv("PUBLIC_BASE_URL", "").rstrip("/"),
             service_public_keys=_parse_public_keys(os.getenv("SERVICE_JWT_PUBLIC_KEYS")),
             callback_secrets=_parse_callback_secrets(os.getenv("CALLBACK_SECRETS")),
             email_provider_url=os.getenv("EMAIL_PROVIDER_SERVICE_URL", "").rstrip("/"),
             email_provider_token=os.getenv("EMAIL_PROVIDER_SERVICE_TOKEN", ""),
             email_from=os.getenv("EMAIL_FROM", ""),
             email_from_name=os.getenv("EMAIL_FROM_NAME", "Rubrica"),
-            trust_proxy=os.getenv("TRUST_PROXY", "false").lower() == "true",
             max_body_bytes=_parse_int("MAX_BODY_BYTES", 14_680_064, 1024, 33_554_432),
         )
 
@@ -63,7 +59,6 @@ class Settings:
             return
         obrigatorias = {
             "SERVICE_JWT_PUBLIC_KEYS": self.service_public_keys,
-            "PUBLIC_BASE_URL": self.public_base_url,
             "EMAIL_PROVIDER_SERVICE_URL": self.email_provider_url,
             "EMAIL_PROVIDER_SERVICE_TOKEN": self.email_provider_token,
             "EMAIL_FROM": self.email_from,
@@ -71,8 +66,6 @@ class Settings:
         for nome, valor in obrigatorias.items():
             if not valor:
                 raise RuntimeError(f"{nome} é obrigatória fora de local/teste")
-        if not self.public_base_url.startswith("https://"):
-            raise RuntimeError("PUBLIC_BASE_URL deve usar https fora de local/teste")
 
 
 def _parse_int(nome: str, padrao: int, minimo: int, maximo: int) -> int:

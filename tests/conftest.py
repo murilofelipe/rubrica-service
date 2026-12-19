@@ -23,6 +23,7 @@ from rubrica_service.main import create_app
 
 ADMIN_URL = os.getenv("TEST_DATABASE_ADMIN_URL", "postgresql://postgres@localhost:55440/postgres")
 CALLBACK_SECRET = "s" * 40
+EVID = {"ip": "203.0.113.7", "userAgent": "TesteBrowser/1.0"}  # IP de documentação (RFC 5737)
 
 
 def _pem(key: Ed25519PrivateKey) -> str:
@@ -73,7 +74,6 @@ def settings(database_url: str, key_a: Ed25519PrivateKey, key_b: Ed25519PrivateK
         ambiente="teste",
         database_url=database_url,
         pdf_encryption_key=os.urandom(32),
-        public_base_url="https://assinar.exemplo.test",
         service_public_keys=(("cliente-a", (_pem(key_a),)), ("cliente-b", (_pem(key_b),))),
         callback_secrets=(("cliente-a", CALLBACK_SECRET),),
     )
@@ -146,7 +146,3 @@ def envelope_body(pdf: bytes, **overrides: object) -> dict[str, object]:
     }
     body.update(overrides)
     return body
-
-
-def token_of(link: str) -> str:
-    return link.rsplit("/s/", 1)[1]

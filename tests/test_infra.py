@@ -13,7 +13,7 @@ import pytest
 
 from rubrica_service.adapters.aes_cipher import AesGcmCipher
 from rubrica_service.adapters.email_provider import EmailProviderSender
-from rubrica_service.adapters.migrations import apply_migrations
+from rubrica_service.adapters.migrations import MIGRATIONS_DIR, apply_migrations
 from rubrica_service.config import Settings
 from rubrica_service.domain import EmailUnavailable
 from rubrica_service.main import create_app
@@ -22,9 +22,8 @@ from rubrica_service.main import create_app
 def test_migrations_idempotentes(database_url: str) -> None:
     assert apply_migrations(database_url) == []  # já aplicadas pela fixture da sessão
     with psycopg.connect(database_url) as conn:
-        assert conn.execute("SELECT version FROM schema_migrations").fetchall() == [
-            ("0001_inicial",)
-        ]
+        versions = conn.execute("SELECT version FROM schema_migrations ORDER BY 1").fetchall()
+    assert versions == [(f.stem,) for f in sorted(MIGRATIONS_DIR.glob("0*.sql"))]
 
 
 def test_migration_nova_e_aplicada_uma_vez_e_alterada_recusa(
@@ -84,9 +83,8 @@ def test_config_do_ambiente(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(RuntimeError, match="CALLBACK_SECRETS"):
         Settings.from_env()
     monkeypatch.setenv("CALLBACK_SECRETS", '{"cliente-a": "' + "x" * 32 + '"}')
-    monkeypatch.setenv("TRUST_PROXY", "true")
     s = Settings.from_env()
-    assert s.trust_proxy and s.callback_secrets == (("cliente-a", "x" * 32),)
+    assert s.callback_secrets == (("cliente-a", "x" * 32),)
     assert "x" * 32 not in repr(s) and "PDF" not in repr(s.pdf_encryption_key)[:0]
 
 

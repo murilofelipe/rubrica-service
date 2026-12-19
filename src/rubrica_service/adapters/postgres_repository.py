@@ -61,7 +61,8 @@ class _PgTx:
         self._conn.execute(
             "UPDATE signers SET status=%s, failed_attempts=%s, blocked=%s, otp_hash=%s, "
             "otp_expires_at=%s, otp_sends=%s, otp_last_sent_at=%s, signed_at=%s, ip=%s, "
-            "user_agent=%s, method=%s, accept_text_version=%s, signed_name=%s WHERE id=%s",
+            "user_agent=%s, method=%s, accept_text_version=%s, signed_name=%s, attested_by=%s "
+            "WHERE id=%s",
             (
                 signer.status,
                 signer.failed_attempts,
@@ -76,6 +77,7 @@ class _PgTx:
                 signer.method,
                 signer.accept_text_version,
                 signer.signed_name,
+                signer.attested_by,
                 signer.id,
             ),
         )
@@ -173,7 +175,7 @@ class _PgTx:
         for s in self._conn.execute(
             "SELECT id::text, position, name, email, phone, cpf_enc, status, failed_attempts, "
             "blocked, otp_hash, otp_expires_at, otp_sends, otp_last_sent_at, signed_at, ip, "
-            "user_agent, method, accept_text_version, signed_name "
+            "user_agent, method, accept_text_version, signed_name, attested_by "
             "FROM signers WHERE envelope_id=%s ORDER BY position",
             (envelope.id,),
         ).fetchall():

@@ -1,4 +1,4 @@
-"""JWT de serviço: o que é recusado e a regra "só /health e /s/* sem JWT"."""
+"""JWT de serviço: o que é recusado e a regra "fora de /v1 só /health é pública"."""
 
 from __future__ import annotations
 
@@ -68,14 +68,16 @@ def test_content_length_obrigatorio_e_teto(client: TestClient, headers_a: dict[s
     assert r.status_code == 413
 
 
-def test_rotas_fora_de_v1_so_health_e_s(client: TestClient) -> None:
-    """Toda rota registrada é /v1/*, /health ou /s/*. Rota nova em outro lugar reprova aqui."""
+def test_rotas_fora_de_v1_so_health(client: TestClient) -> None:
+    """Toda rota registrada é /v1/* ou /health. Rota nova em outro lugar reprova aqui."""
     paths = {r.path for r in client.app.routes if isinstance(r, APIRoute)}  # type: ignore[attr-defined]
     for path in paths:
-        assert path == "/health" or path.startswith(("/v1/", "/s/")), path
+        assert path == "/health" or path.startswith("/v1/"), path
     # e as /v1 realmente exigem JWT (inclusive as que mudam estado)
     for path in (p for p in paths if p.startswith("/v1/")):
-        concrete = path.replace("{envelope_id}", "00000000-0000-0000-0000-000000000000")
+        concrete = path.replace("{envelope_id}", "00000000-0000-0000-0000-000000000000").replace(
+            "{token}", "x"
+        )
         for method in ("get", "post", "delete"):
             r = client.request(method, concrete, content=b"{}" if method == "post" else None)
             assert r.status_code in (401, 405, 411), (method, path, r.status_code)

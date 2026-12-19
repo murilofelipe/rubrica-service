@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Awaitable, Callable
-from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -15,8 +14,8 @@ from rubrica_service import domain as d
 from rubrica_service.adapters.aes_cipher import AesGcmCipher
 from rubrica_service.adapters.email_provider import EmailProviderSender
 from rubrica_service.adapters.http.rate_limit import RateLimiter
+from rubrica_service.adapters.http.routes_assinaturas import build_signing_router
 from rubrica_service.adapters.http.routes_internal import build_internal_router
-from rubrica_service.adapters.http.routes_public import build_public_router, message_page
 from rubrica_service.adapters.http.service_identity import (
     NotAllowed,
     NotAuthenticated,
@@ -32,9 +31,10 @@ from rubrica_service.use_cases import Envelopes, Signing
 
 _METHODS_WITH_BODY = {"POST", "PUT", "PATCH"}
 _INTERNAL_PREFIX = "/v1/"  # toda rota interna vive sob /v1/ e exige JWT
-_PUBLIC_PREFIX = "/s/"  # só o token autoriza; fora isso, só /health é pública
-_PUBLIC_MAX_BODY = 4096
-_IP_LIMIT_PER_MINUTE = 120
+_SIGNING_PREFIX = "/v1/assinaturas/"
+_SIGNING_MAX_BODY = (
+    8192  # só JSON pequeno (código, nome, CPF, evidência); o PDF vai em /v1/envelopes
+)
 
 logger = logging.getLogger(__name__)
 
@@ -57,17 +57,6 @@ def _refuse(status: int, reason: str, error: str) -> JSONResponse:
     # Só status e um código fixo de motivo: nada controlado por quem chama entra no log.
     logger.warning("recusada status=%s motivo=%s", status, reason)
     return _error(status, error)
-
-
-def client_ip(request: Request, trust_proxy: bool) -> str:
-    """IP do cliente. `X-Forwarded-For` só vale com TRUST_PROXY=true, e vale a entrada MAIS À
-    DIREITA: é a que o nosso proxy (Traefik do Coolify) acrescentou; as da esquerda o cliente forja.
-    """
-    if trust_proxy:
-        forwarded = request.headers.get("x-forwarded-for", "")
-        if forwarded:
-            return forwarded.split(",")[-1].strip()[:45]
-    return request.client.host if request.client else "desconhecido"
 
 
 def create_app(
@@ -108,16 +97,19 @@ def create_app(
     async def guard(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        """ANTES de ler o corpo: enquadramento (411/413), autenticação /v1 e defesas de /s."""
+        """ANTES de ler o corpo: enquadramento (411/413) e autenticação de toda rota /v1."""
         path = request.url.path
-        public = path.startswith(_PUBLIC_PREFIX)
         if request.method in _METHODS_WITH_BODY:
             if "transfer-encoding" in request.headers:
                 return _refuse(411, "transfer-encoding", "Content-Length obrigatório")
             length = request.headers.get("content-length")
             if length is None or not (length.isascii() and length.isdigit()):
                 return _refuse(411, "content-length", "Content-Length obrigatório")
-            limit = _PUBLIC_MAX_BODY if public else settings.max_body_bytes
+            limit = (
+                min(_SIGNING_MAX_BODY, settings.max_body_bytes)
+                if path.startswith(_SIGNING_PREFIX)
+                else settings.max_body_bytes
+            )
             if int(length) > limit:
                 return _refuse(413, "corpo-grande", "corpo grande demais")
         if path.startswith(_INTERNAL_PREFIX):
@@ -131,21 +123,10 @@ def create_app(
             except NotAllowed:
                 logger.warning("recusada status=403 motivo=escopo")
                 return _error(403, "escopo insuficiente")
-        elif public:
-            if not limiter.allow(f"ip:{client_ip(request, settings.trust_proxy)}", 120, 60):
-                return _error(429, "muitas tentativas", "aguarde um pouco", **{"Retry-After": "60"})
-            if request.method in _METHODS_WITH_BODY:
-                blocked = _csrf_violation(request)
-                if blocked:
-                    return _refuse(
-                        403 if blocked != "tipo" else 415, blocked, "requisição recusada"
-                    )
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if public:
-            response.headers["X-Frame-Options"] = "SAMEORIGIN"
         return response
 
     @app.exception_handler(d.DomainError)
@@ -171,33 +152,13 @@ def create_app(
     @app.exception_handler(Exception)
     async def unexpected(request: Request, exc: Exception) -> Response:
         logger.error("erro interno tipo=%s", type(exc).__name__)  # sem stack nem mensagem
-        if request.url.path.startswith(_PUBLIC_PREFIX) and request.method == "GET":
-            return message_page(500, "Erro", "Tente novamente em instantes.")
         return _error(500, "erro interno")
 
-    app.include_router(build_internal_router(envelopes, settings.public_base_url))
-    app.include_router(
-        build_public_router(
-            signing, callback, limiter, lambda r: client_ip(r, settings.trust_proxy)
-        )
-    )
+    app.include_router(build_internal_router(envelopes))
+    app.include_router(build_signing_router(signing, callback, limiter))
 
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
     return app
-
-
-def _csrf_violation(request: Request) -> str | None:
-    """POST público só aceita JSON do mesmo site: Content-Type JSON (um <form> de outro site não
-    consegue enviar), `Origin` igual ao `Host` e `Sec-Fetch-Site` sem `cross-site`."""
-    if not request.headers.get("content-type", "").lower().startswith("application/json"):
-        return "tipo"
-    origin = request.headers.get("origin")
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
-    if origin and urlsplit(origin).netloc != host:
-        return "origem"
-    if request.headers.get("sec-fetch-site", "same-origin") == "cross-site":
-        return "origem"
-    return None

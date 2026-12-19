@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from rubrica_service import domain as d
-from rubrica_service.ports import EmailSender, PdfTools, Repository, RequestContext
+from rubrica_service.ports import EmailSender, PdfTools, Repository, RequestContext, Tx
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +163,11 @@ class Accepted:
 
 
 class Signing:
-    """Rotas públicas `/s/{token}`: o token é a única credencial do signatário."""
+    """Rotas `/v1/assinaturas/{token}`: o backend do integrador opera em nome do signatário.
+
+    O token continua sendo do signatário, mas só vale para o cliente que criou o envelope: de
+    outro cliente é 404 (igual a token inexistente).
+    """
 
     def __init__(
         self,
@@ -177,6 +181,15 @@ class Signing:
         self._email = email
         self._now = now
 
+    @staticmethod
+    def _find(
+        tx: Tx, client: str, token_hash: str, lock: bool = False
+    ) -> tuple[d.Envelope, d.Signer]:
+        found = tx.find_signer(token_hash, lock=lock)
+        if found is None or found[0].client != client:
+            raise d.NotFound("token")
+        return found
+
     def _usable(self, envelope: d.Envelope, signer: d.Signer) -> None:
         if envelope.effective_status(self._now()) in (d.CANCELADO, d.EXPIRADO):
             raise d.Gone("envelope")
@@ -185,34 +198,28 @@ class Signing:
         if signer.blocked:
             raise d.Blocked("token bloqueado")
 
-    def view(self, token: str) -> SigningView:
+    def view(self, client: str, token: str) -> SigningView:
         with self._repo.transaction() as tx:
-            found = tx.find_signer(d.hash_token(token))
-        if found is None:
-            raise d.NotFound("token")
-        envelope, signer = found
+            envelope, signer = self._find(tx, client, d.hash_token(token))
         if signer.status != d.ASSINADO and envelope.effective_status(self._now()) in (
             d.CANCELADO,
             d.EXPIRADO,
         ):
             raise d.Gone("envelope")
+        if signer.blocked:
+            raise d.Blocked("token bloqueado")
         return SigningView(envelope, signer)
 
-    def original_pdf(self, token: str) -> bytes:
-        view = self.view(token)
-        if view.signer.blocked:
-            raise d.Blocked("token bloqueado")
+    def original_pdf(self, client: str, token: str) -> bytes:
+        view = self.view(client, token)
         with self._repo.transaction() as tx:
             return tx.original_pdf(view.envelope.id)
 
-    def request_code(self, token: str) -> None:
+    def request_code(self, client: str, token: str) -> None:
         token_hash = d.hash_token(token)
         now = self._now()
         with self._repo.transaction() as tx:
-            found = tx.find_signer(token_hash, lock=True)
-            if found is None:
-                raise d.NotFound("token")
-            envelope, signer = found
+            envelope, signer = self._find(tx, client, token_hash, lock=True)
             self._usable(envelope, signer)
             if signer.otp_sends >= d.OTP_MAX_SENDS:
                 raise d.TooManyRequests("limite de envios do código")
@@ -237,10 +244,8 @@ class Signing:
         failure: d.DomainError | None = None
         result: Accepted | None = None
         with self._repo.transaction() as tx:
-            found = tx.find_signer(token_hash, lock=True)  # trava o envelope: assinam em série
-            if found is None:
-                raise d.NotFound("token")
-            envelope, signer = found
+            # trava o envelope: assinam em série
+            envelope, signer = self._find(tx, ctx.client, token_hash, lock=True)
             self._usable(envelope, signer)
             if (
                 signer.otp_hash is None
@@ -264,7 +269,8 @@ class Signing:
                 signer.status = d.ASSINADO
                 signer.signed_at = ctx.now
                 signer.ip = ctx.ip
-                signer.user_agent = ctx.user_agent[:300]
+                signer.user_agent = ctx.user_agent
+                signer.attested_by = ctx.client
                 signer.method = d.METHOD_EMAIL_OTP
                 signer.accept_text_version = d.ACCEPT_TEXT_VERSION
                 signer.signed_name = name.strip()[:200]

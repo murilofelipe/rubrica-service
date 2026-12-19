@@ -16,7 +16,7 @@ def create(client: TestClient, headers: dict[str, str], pdf: bytes, **kw: object
     return dict(r.json())
 
 
-def test_criar_devolve_link_e_hash(
+def test_criar_devolve_token_e_hash(
     client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes
 ) -> None:
     import hashlib
@@ -24,16 +24,16 @@ def test_criar_devolve_link_e_hash(
     body = create(client, headers_a, pdf_bytes)
     assert body["status"] == "PENDENTE"
     assert body["sha256Original"] == hashlib.sha256(pdf_bytes).hexdigest()
-    link = body["signatarios"][0]["assinaturaUrl"]
-    assert link.startswith("https://assinar.exemplo.test/s/")
-    assert len(link.rsplit("/", 1)[1]) >= 43  # 32 bytes em base64 url-safe
+    token = body["signatarios"][0]["token"]
+    assert len(token) >= 43  # 32 bytes em base64 url-safe
+    assert "assinaturaUrl" not in body["signatarios"][0]  # o link é montado pelo integrador
 
 
 def test_banco_guarda_so_hash_do_token_e_pdf_cifrado(
     client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes, database_url: str
 ) -> None:
     body = create(client, headers_a, pdf_bytes)
-    token = body["signatarios"][0]["assinaturaUrl"].rsplit("/", 1)[1]
+    token = body["signatarios"][0]["token"]
     with psycopg.connect(database_url) as conn:
         (token_hash,) = conn.execute("SELECT token_hash FROM signers").fetchone()  # type: ignore[misc]
         (blob,) = conn.execute("SELECT original_pdf FROM envelopes").fetchone()  # type: ignore[misc]
@@ -48,7 +48,7 @@ def test_get_nao_devolve_token(
 ) -> None:
     created = create(client, headers_a, pdf_bytes)
     body = client.get(f"/v1/envelopes/{created['id']}", headers=headers_a).json()
-    assert body["signatarios"][0]["assinaturaUrl"] is None
+    assert body["signatarios"][0]["token"] is None
     assert body["signatarios"][0]["evidencia"] is None
 
 

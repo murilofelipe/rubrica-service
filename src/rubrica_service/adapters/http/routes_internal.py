@@ -22,7 +22,7 @@ def require_client(request: Request) -> str:
     return client
 
 
-def build_internal_router(envelopes: Envelopes, public_base_url: str) -> APIRouter:
+def build_internal_router(envelopes: Envelopes) -> APIRouter:
     router = APIRouter(prefix="/v1")
 
     # Funções `def`: o FastAPI as executa em thread (banco e PDF são bloqueantes).
@@ -41,8 +41,7 @@ def build_internal_router(envelopes: Envelopes, public_base_url: str) -> APIRout
                 callback_url=body.callbackUrl,
             ),
         )
-        links = {sid: f"{public_base_url}/s/{token}" for sid, token in created.tokens.items()}
-        return envelope_out(created.envelope, links)
+        return envelope_out(created.envelope, created.tokens)
 
     @router.get("/envelopes/{envelope_id}", response_model=EnvelopeOut)
     def get(envelope_id: str, client: str = Depends(require_client)) -> EnvelopeOut:

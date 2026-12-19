@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import ipaddress
 import re
 from datetime import datetime
 from typing import Annotated
@@ -90,6 +91,7 @@ class EvidenceOut(_Strict):
     metodo: str | None
     versaoTextoAceite: str | None
     sha256Documento: str
+    atestadoPor: str | None
 
 
 class SignerOut(_Strict):
@@ -97,7 +99,9 @@ class SignerOut(_Strict):
     email: str
     celular: str | None
     status: str
-    assinaturaUrl: str | None = None  # só na criação: depois disso o token não existe mais
+    token: str | None = (
+        None  # só na criação: o banco guarda só o SHA-256; o integrador monta o link
+    )
     evidencia: EvidenceOut | None = None
 
 
@@ -114,14 +118,40 @@ class EnvelopeOut(_Strict):
     signatarios: list[SignerOut]
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class EvidenciaIn(_Strict):
+    """Evidência de rede do signatário, repassada pelo integrador (o `iss` dele é gravado)."""
+
+    ip: str = Field(max_length=45)
+    userAgent: str = Field(min_length=1, max_length=512)
+
+    @field_validator("ip")
+    @classmethod
+    def _ip(cls, v: str) -> str:
+        try:
+            return str(ipaddress.ip_address(v.strip()))
+        except ValueError:
+            raise ValueError("IP inválido") from None
+
+    @field_validator("userAgent")
+    @classmethod
+    def _user_agent(cls, v: str) -> str:
+        if _CONTROL.search(v):
+            raise ValueError("user-agent com caractere de controle")
+        return v
+
+
 class CodeIn(_Strict):
-    pass
+    evidencia: EvidenciaIn
 
 
 class AcceptIn(_Strict):
     codigo: str = Field(pattern=r"^\d{6}$")
     nome: str = Field(min_length=2, max_length=200)
     cpf: str | None = Field(default=None, max_length=14)
+    evidencia: EvidenciaIn
 
     @field_validator("cpf")
     @classmethod
@@ -129,7 +159,7 @@ class AcceptIn(_Strict):
         return None if v is None else re.sub(r"[.\-\s]", "", v)
 
 
-def envelope_out(envelope: d.Envelope, links: dict[str, str] | None = None) -> EnvelopeOut:
+def envelope_out(envelope: d.Envelope, tokens: dict[str, str] | None = None) -> EnvelopeOut:
     signers = []
     for s in envelope.signers:
         evidence = None
@@ -141,6 +171,7 @@ def envelope_out(envelope: d.Envelope, links: dict[str, str] | None = None) -> E
                 metodo=s.method,
                 versaoTextoAceite=s.accept_text_version,
                 sha256Documento=envelope.original_sha256,
+                atestadoPor=s.attested_by,
             )
         signers.append(
             SignerOut(
@@ -148,7 +179,7 @@ def envelope_out(envelope: d.Envelope, links: dict[str, str] | None = None) -> E
                 email=s.email,
                 celular=s.phone,
                 status=s.status,
-                assinaturaUrl=(links or {}).get(s.id),
+                token=(tokens or {}).get(s.id),
                 evidencia=evidence,
             )
         )
@@ -163,4 +194,38 @@ def envelope_out(envelope: d.Envelope, links: dict[str, str] | None = None) -> E
         sha256Original=envelope.original_sha256,
         sha256Final=envelope.final_sha256,
         signatarios=signers,
+    )
+
+
+class SignerSigningOut(_Strict):
+    nome: str
+    emailMascarado: str
+
+
+class SigningViewOut(_Strict):
+    """Dados para a tela de assinatura do integrador."""
+
+    titulo: str
+    signatario: SignerSigningOut
+    status: str  # do signatário: PENDENTE ou ASSINADO
+    exigeCpf: bool
+    expiraEm: datetime
+    textoAceite: str
+    versaoTextoAceite: str
+
+
+def mask_email(email: str) -> str:
+    local, _, domain = email.partition("@")
+    return f"{local[:1]}***@{domain}"
+
+
+def signing_view_out(envelope: d.Envelope, signer: d.Signer) -> SigningViewOut:
+    return SigningViewOut(
+        titulo=envelope.title,
+        signatario=SignerSigningOut(nome=signer.name, emailMascarado=mask_email(signer.email)),
+        status=signer.status,
+        exigeCpf=signer.cpf is not None,
+        expiraEm=envelope.expires_at,
+        textoAceite=d.ACCEPT_TEXT,
+        versaoTextoAceite=d.ACCEPT_TEXT_VERSION,
     )

@@ -125,6 +125,7 @@ class Signer:
     method: str | None = None
     accept_text_version: str | None = None
     signed_name: str | None = None
+    attested_by: str | None = None  # `iss` do integrador que atestou IP e user-agent
 
 
 @dataclass

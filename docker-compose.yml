@@ -25,4 +25,3 @@ services:
       DATABASE_URL: postgresql://rubrica:rubrica-dev@db:5432/rubrica
       # Chave só de desenvolvimento (32 bytes zero em base64). Em alpha/produção: gere uma nova.
       PDF_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      PUBLIC_BASE_URL: http://localhost:8080

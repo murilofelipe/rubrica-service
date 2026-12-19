@@ -10,15 +10,15 @@ from typing import Any
 import httpx
 import psycopg
 import pytest
-from conftest import CALLBACK_SECRET, envelope_body, token_of
+from conftest import CALLBACK_SECRET, EVID, envelope_body
 from fakes import FakeCallback, FakeEmail
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
 from rubrica_service.adapters.http_callback import HttpCallbackNotifier, sign_body
-from rubrica_service.domain import ACCEPT_TEXT_VERSION, Envelope
+from rubrica_service.domain import ACCEPT_TEXT, ACCEPT_TEXT_VERSION, Envelope
 
-JSON = {"Content-Type": "application/json"}
+EVID_HEADERS = {"X-Evidencia-Ip": EVID["ip"], "X-Evidencia-User-Agent": EVID["userAgent"]}
 
 
 def make(
@@ -27,23 +27,36 @@ def make(
     r = client.post("/v1/envelopes", headers=headers, json=envelope_body(pdf, **kw))
     assert r.status_code == 201, r.text
     body = r.json()
-    return body["id"], [token_of(s["assinaturaUrl"]) for s in body["signatarios"]]
+    return body["id"], [s["token"] for s in body["signatarios"]]
 
 
-def ask_code(client: TestClient, token: str, email: FakeEmail) -> str:
-    r = client.post(f"/s/{token}/codigo", json={})
+def request_code(client: TestClient, headers: dict[str, str], token: str) -> Any:
+    return client.post(f"/v1/assinaturas/{token}/codigo", headers=headers, json={"evidencia": EVID})
+
+
+def ask_code(client: TestClient, headers: dict[str, str], token: str, email: FakeEmail) -> str:
+    r = client.post(f"/v1/assinaturas/{token}/codigo", headers=headers, json={"evidencia": EVID})
     assert r.status_code == 202, r.text
     return email.last_code
 
 
 def accept(
-    client: TestClient, token: str, code: str, name: str = "Maria da Silva", **kw: Any
+    client: TestClient,
+    headers: dict[str, str],
+    token: str,
+    code: str,
+    name: str = "Maria da Silva",
+    **kw: Any,
 ) -> Any:
     return client.post(
-        f"/s/{token}/aceite",
-        json={"codigo": code, "nome": name, **kw},
-        headers={"User-Agent": "TesteBrowser/1.0", "X-Forwarded-For": "1.2.3.4"},
+        f"/v1/assinaturas/{token}/aceite",
+        json={"codigo": code, "nome": name, "evidencia": EVID, **kw},
+        headers=headers,
     )
+
+
+def view(client: TestClient, headers: dict[str, str], token: str, path: str = "") -> Any:
+    return client.get(f"/v1/assinaturas/{token}{path}", headers={**headers, **EVID_HEADERS})
 
 
 def sql(url: str, query: str, params: tuple[Any, ...] = ()) -> None:
@@ -60,25 +73,35 @@ def test_fluxo_completo(
 ) -> None:
     eid, (token,) = make(client, headers_a, pdf_bytes)
 
-    page = client.get(f"/s/{token}")
-    assert page.status_code == 200 and "Maria da Silva" in page.text
-    assert f'src="/s/{token}/pdf"' in page.text
-    csp = page.headers["content-security-policy"]
-    assert "frame-ancestors 'self'" in csp and "default-src 'none'" in csp
+    page = view(client, headers_a, token)
+    assert page.status_code == 200
+    assert page.json() == {
+        "titulo": "Contrato de teste",
+        "signatario": {"nome": "Maria da Silva", "emailMascarado": "m***@exemplo.invalid"},
+        "status": "PENDENTE",
+        "exigeCpf": False,
+        "expiraEm": page.json()["expiraEm"],
+        "textoAceite": ACCEPT_TEXT,
+        "versaoTextoAceite": ACCEPT_TEXT_VERSION,
+    }
     assert page.headers["cache-control"] == "no-store"
-    assert client.get(f"/s/{token}/pdf").content == pdf_bytes
+    original = view(client, headers_a, token, "/pdf")
+    assert original.content == pdf_bytes and original.headers["content-type"] == "application/pdf"
 
-    code = ask_code(client, token, email)
+    code = ask_code(client, headers_a, token, email)
     assert email.sent[0][0] == "maria@exemplo.invalid"
-    assert accept(client, token, code, name="maria DA silva").json() == {"status": "assinado"}
+    assert accept(client, headers_a, token, code, name="maria DA silva").json() == {
+        "status": "assinado"
+    }
 
     envelope = client.get(f"/v1/envelopes/{eid}", headers=headers_a).json()
     assert envelope["status"] == "ASSINADO"
     evidence = envelope["signatarios"][0]["evidencia"]
     assert evidence["metodo"] == "EMAIL_OTP"
     assert evidence["versaoTextoAceite"] == ACCEPT_TEXT_VERSION
-    assert evidence["userAgent"] == "TesteBrowser/1.0"
-    assert evidence["ip"] == "testclient"  # TRUST_PROXY desligado: XFF é ignorado
+    assert evidence["userAgent"] == EVID["userAgent"]
+    assert evidence["ip"] == EVID["ip"]  # repassado pelo integrador, não o do socket
+    assert evidence["atestadoPor"] == "cliente-a"  # o iss que atestou
     assert evidence["sha256Documento"] == hashlib.sha256(pdf_bytes).hexdigest()
 
     final = client.get(f"/v1/envelopes/{eid}/pdf", headers=headers_a)
@@ -88,48 +111,93 @@ def test_fluxo_completo(
     assert len(reader.pages) == 2  # original + página de evidências
     text = reader.pages[1].extract_text()
     assert "evidências" in text and hashlib.sha256(pdf_bytes).hexdigest()[:20] in text
-    assert "Maria da Silva" in text and "EMAIL_OTP" in text
+    assert "Maria da Silva" in text and "EMAIL_OTP" in text and "cliente-a" in text
     assert [e.status for e in callback.notified] == ["ASSINADO"]
+    assert view(client, headers_a, token).json()["status"] == "ASSINADO"
 
 
-def test_ip_so_com_trust_proxy(
-    settings: Any, pdf_bytes: bytes, headers_a: dict[str, str], email: FakeEmail
+def test_cliente_b_nao_opera_token_de_a(
+    client: TestClient,
+    headers_a: dict[str, str],
+    auth_b: dict[str, str],
+    pdf_bytes: bytes,
+    email: FakeEmail,
 ) -> None:
-    from dataclasses import replace
+    eid, (token,) = make(client, headers_a, pdf_bytes)
+    assert view(client, auth_b, token).status_code == 404
+    assert view(client, auth_b, token, "/pdf").status_code == 404
+    url = f"/v1/assinaturas/{token}"
+    assert client.post(url + "/codigo", headers=auth_b, json={"evidencia": EVID}).status_code == 404
+    assert email.sent == []
+    code = ask_code(client, headers_a, token, email)  # o dono ainda opera
+    assert accept(client, auth_b, token, code).status_code == 404
+    assert accept(client, headers_a, token, code).status_code == 200
+    # mesmo 404 de token inexistente: nada revela que o token existe para outro cliente
+    assert view(client, auth_b, "naoexiste").json() == view(client, auth_b, token).json()
 
-    from rubrica_service.main import create_app
 
-    app = create_app(replace(settings, trust_proxy=True), email=email, callback=FakeCallback())
-    c = TestClient(app)
-    eid, (token,) = make(c, headers_a, pdf_bytes)
-    code = ask_code(c, token, email)
-    c.post(
-        f"/s/{token}/aceite",
-        json={"codigo": code, "nome": "Maria da Silva"},
-        headers={"X-Forwarded-For": "6.6.6.6, 9.9.9.9"},  # a esquerda é forjável
+def test_evidencia_validada(
+    client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes, email: FakeEmail
+) -> None:
+    _, (token,) = make(client, headers_a, pdf_bytes)
+    url = f"/v1/assinaturas/{token}"
+    for bad in (
+        {"ip": "999.1.1.1", "userAgent": "x"},
+        {"ip": "não-é-ip", "userAgent": "x"},
+        {"ip": "203.0.113.7", "userAgent": "x" * 513},
+        {"ip": "203.0.113.7", "userAgent": ""},
+        {"ip": "203.0.113.7", "userAgent": "a\x00b"},
+        {"ip": "203.0.113.7", "userAgent": "x", "extra": 1},
+    ):
+        r = client.post(url + "/codigo", headers=headers_a, json={"evidencia": bad})
+        assert r.status_code == 422, bad
+    assert client.post(url + "/codigo", headers=headers_a, json={}).status_code == 422
+    ok = {"ip": "2001:db8::1", "userAgent": "x" * 512}  # IPv6 e 512 caracteres valem
+    assert (
+        client.post(url + "/codigo", headers=headers_a, json={"evidencia": ok}).status_code == 202
     )
-    ip = c.get(f"/v1/envelopes/{eid}", headers=headers_a).json()["signatarios"][0]["evidencia"][
-        "ip"
-    ]
-    assert ip == "9.9.9.9"
+    assert email.last_code
+    # GET: evidência nos cabeçalhos
+    assert client.get(url, headers=headers_a).status_code == 422
+    bad_ip = {**headers_a, "X-Evidencia-Ip": "x", "X-Evidencia-User-Agent": "a"}
+    r = client.get(url, headers=bad_ip)
+    assert r.status_code == 422 and "x" not in r.json().get("motivo", "").split()
+
+
+def test_guarda_ip_do_integrador_e_nao_o_do_socket(
+    client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes, email: FakeEmail
+) -> None:
+    eid, (token,) = make(client, headers_a, pdf_bytes)
+    code = ask_code(client, headers_a, token, email)
+    ev = {"ip": "2001:db8::abcd", "userAgent": "Outro/2.0"}
+    r = accept(client, {**headers_a, "X-Forwarded-For": "6.6.6.6"}, token, code, evidencia=ev)
+    assert r.status_code == 200
+    saved = client.get(f"/v1/envelopes/{eid}", headers=headers_a).json()["signatarios"][0]
+    assert saved["evidencia"]["ip"] == "2001:db8::abcd"
+    assert saved["evidencia"]["userAgent"] == "Outro/2.0"
 
 
 def test_token_reusado_depois_de_assinar(
     client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes, email: FakeEmail
 ) -> None:
     _, (token,) = make(client, headers_a, pdf_bytes)
-    code = ask_code(client, token, email)
-    assert accept(client, token, code).status_code == 200
-    assert accept(client, token, code).status_code == 409
-    assert client.post(f"/s/{token}/codigo", json={}).status_code == 409
-    page = client.get(f"/s/{token}")
-    assert "já foi registrada" in page.text
+    code = ask_code(client, headers_a, token, email)
+    assert accept(client, headers_a, token, code).status_code == 200
+    assert accept(client, headers_a, token, code).status_code == 409
+    assert (
+        client.post(
+            f"/v1/assinaturas/{token}/codigo", headers=headers_a, json={"evidencia": EVID}
+        ).status_code
+        == 409
+    )
+    assert view(client, headers_a, token).json()["status"] == "ASSINADO"
 
 
-def test_token_desconhecido_404(client: TestClient) -> None:
-    assert client.get("/s/naoexiste").status_code == 404
-    assert client.post("/s/naoexiste/codigo", json={}).status_code == 404
-    assert accept(client, "naoexiste", "123456").status_code == 404
+def test_token_desconhecido_404(client: TestClient, headers_a: dict[str, str]) -> None:
+    assert view(client, headers_a, "naoexiste").status_code == 404
+    url = "/v1/assinaturas/naoexiste/codigo"
+    assert client.post(url, headers=headers_a, json={"evidencia": EVID}).status_code == 404
+    assert accept(client, headers_a, "naoexiste", "123456").status_code == 404
 
 
 def test_envelope_expirado_410(
@@ -140,10 +208,10 @@ def test_envelope_expirado_410(
     database_url: str,
 ) -> None:
     eid, (token,) = make(client, headers_a, pdf_bytes)
-    code = ask_code(client, token, email)
+    code = ask_code(client, headers_a, token, email)
     sql(database_url, "UPDATE envelopes SET expires_at = now() - interval '1 minute'")
-    assert client.get(f"/s/{token}").status_code == 410
-    assert accept(client, token, code).status_code == 410
+    assert view(client, headers_a, token).status_code == 410
+    assert accept(client, headers_a, token, code).status_code == 410
     assert client.get(f"/v1/envelopes/{eid}", headers=headers_a).json()["status"] == "EXPIRADO"
 
 
@@ -152,8 +220,13 @@ def test_cancelado_410(
 ) -> None:
     eid, (token,) = make(client, headers_a, pdf_bytes)
     client.post(f"/v1/envelopes/{eid}/cancelar", headers=headers_a)
-    assert client.get(f"/s/{token}").status_code == 410
-    assert client.post(f"/s/{token}/codigo", json={}).status_code == 410
+    assert view(client, headers_a, token).status_code == 410
+    assert (
+        client.post(
+            f"/v1/assinaturas/{token}/codigo", headers=headers_a, json={"evidencia": EVID}
+        ).status_code
+        == 410
+    )
     assert email.sent == []
 
 
@@ -165,13 +238,13 @@ def test_codigo_vencido_nao_conta_como_erro(
     database_url: str,
 ) -> None:
     _, (token,) = make(client, headers_a, pdf_bytes)
-    code = ask_code(client, token, email)
+    code = ask_code(client, headers_a, token, email)
     sql(database_url, "UPDATE signers SET otp_expires_at = now() - interval '1 second'")
-    r = accept(client, token, code)
+    r = accept(client, headers_a, token, code)
     assert r.status_code == 422 and "expirado" in r.json()["motivo"]
     sql(database_url, "UPDATE signers SET otp_last_sent_at = now() - interval '2 minutes'")
-    code = ask_code(client, token, email)
-    assert accept(client, token, code).status_code == 200
+    code = ask_code(client, headers_a, token, email)
+    assert accept(client, headers_a, token, code).status_code == 200
 
 
 def test_cinco_erros_bloqueiam_o_token(
@@ -181,24 +254,29 @@ def test_cinco_erros_bloqueiam_o_token(
     email: FakeEmail,
 ) -> None:
     _, (token,) = make(client, headers_a, pdf_bytes)
-    code = ask_code(client, token, email)
+    code = ask_code(client, headers_a, token, email)
     wrong = "000000" if code != "000000" else "111111"
-    statuses = [accept(client, token, wrong).status_code for _ in range(5)]
+    statuses = [accept(client, headers_a, token, wrong).status_code for _ in range(5)]
     assert statuses == [422, 422, 422, 422, 403]
     # Bloqueado: nem o código certo funciona, nem a página, nem novo código.
-    assert accept(client, token, code).status_code == 403
-    assert client.get(f"/s/{token}").status_code == 403
-    assert client.post(f"/s/{token}/codigo", json={}).status_code == 403
-    assert client.get(f"/s/{token}/pdf").status_code == 403
+    assert accept(client, headers_a, token, code).status_code == 403
+    assert view(client, headers_a, token).status_code == 403
+    assert (
+        client.post(
+            f"/v1/assinaturas/{token}/codigo", headers=headers_a, json={"evidencia": EVID}
+        ).status_code
+        == 403
+    )
+    assert view(client, headers_a, token, "/pdf").status_code == 403
 
 
 def test_nome_errado_conta_como_erro(
     client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes, email: FakeEmail
 ) -> None:
     _, (token,) = make(client, headers_a, pdf_bytes)
-    code = ask_code(client, token, email)
-    assert accept(client, token, code, name="Outra Pessoa").status_code == 422
-    assert accept(client, token, code).status_code == 200  # o código ainda vale
+    code = ask_code(client, headers_a, token, email)
+    assert accept(client, headers_a, token, code, name="Outra Pessoa").status_code == 422
+    assert accept(client, headers_a, token, code).status_code == 200  # o código ainda vale
 
 
 def test_cpf_exigido_quando_informado(
@@ -206,11 +284,11 @@ def test_cpf_exigido_quando_informado(
 ) -> None:
     signers = [{"nome": "Maria da Silva", "email": "m@exemplo.invalid", "cpf": "529.982.247-25"}]
     _, (token,) = make(client, headers_a, pdf_bytes, signatarios=signers)
-    assert 'id="cpf"' in client.get(f"/s/{token}").text
-    code = ask_code(client, token, email)
-    assert accept(client, token, code).status_code == 422  # sem CPF
-    assert accept(client, token, code, cpf="111.111.111-11").status_code == 422
-    assert accept(client, token, code, cpf="529.982.247-25").status_code == 200
+    assert view(client, headers_a, token).json()["exigeCpf"] is True
+    code = ask_code(client, headers_a, token, email)
+    assert accept(client, headers_a, token, code).status_code == 422  # sem CPF
+    assert accept(client, headers_a, token, code, cpf="111.111.111-11").status_code == 422
+    assert accept(client, headers_a, token, code, cpf="529.982.247-25").status_code == 200
 
 
 def test_codigo_novo_invalida_o_anterior_e_reenvio_limitado(
@@ -221,17 +299,27 @@ def test_codigo_novo_invalida_o_anterior_e_reenvio_limitado(
     database_url: str,
 ) -> None:
     _, (token,) = make(client, headers_a, pdf_bytes)
-    first = ask_code(client, token, email)
-    r = client.post(f"/s/{token}/codigo", json={})
+    first = ask_code(client, headers_a, token, email)
+    r = request_code(client, headers_a, token)
     assert r.status_code == 429 and r.headers["retry-after"]  # menos de 60 s depois
     for _ in range(4):
         sql(database_url, "UPDATE signers SET otp_last_sent_at = now() - interval '2 minutes'")
-        assert client.post(f"/s/{token}/codigo", json={}).status_code == 202
+        assert (
+            client.post(
+                f"/v1/assinaturas/{token}/codigo", headers=headers_a, json={"evidencia": EVID}
+            ).status_code
+            == 202
+        )
     sql(database_url, "UPDATE signers SET otp_last_sent_at = now() - interval '2 minutes'")
-    assert client.post(f"/s/{token}/codigo", json={}).status_code == 429  # 5 envios é o teto
+    assert (
+        client.post(
+            f"/v1/assinaturas/{token}/codigo", headers=headers_a, json={"evidencia": EVID}
+        ).status_code
+        == 429
+    )  # 5 envios é o teto
     assert len(email.sent) == 5
     if email.last_code != first:
-        assert accept(client, token, first).status_code == 422
+        assert accept(client, headers_a, token, first).status_code == 422
 
 
 def test_falha_no_email_nao_consome_reenvio(
@@ -239,9 +327,19 @@ def test_falha_no_email_nao_consome_reenvio(
 ) -> None:
     _, (token,) = make(client, headers_a, pdf_bytes)
     email.fail = True
-    assert client.post(f"/s/{token}/codigo", json={}).status_code == 503
+    assert (
+        client.post(
+            f"/v1/assinaturas/{token}/codigo", headers=headers_a, json={"evidencia": EVID}
+        ).status_code
+        == 503
+    )
     email.fail = False
-    assert client.post(f"/s/{token}/codigo", json={}).status_code == 202  # sem espera de 60 s
+    assert (
+        client.post(
+            f"/v1/assinaturas/{token}/codigo", headers=headers_a, json={"evidencia": EVID}
+        ).status_code
+        == 202
+    )  # sem espera de 60 s
 
 
 def test_codigo_nao_fica_em_claro_no_banco(
@@ -252,7 +350,7 @@ def test_codigo_nao_fica_em_claro_no_banco(
     database_url: str,
 ) -> None:
     _, (token,) = make(client, headers_a, pdf_bytes)
-    code = ask_code(client, token, email)
+    code = ask_code(client, headers_a, token, email)
     with psycopg.connect(database_url) as conn:
         (stored,) = conn.execute("SELECT otp_hash FROM signers").fetchone()  # type: ignore[misc]
     assert stored != code and len(stored) == 64
@@ -270,12 +368,17 @@ def test_dois_signatarios_so_finaliza_com_ambos(
         {"nome": "João Souza", "email": "joao@exemplo.invalid"},
     ]
     eid, (t1, t2) = make(client, headers_a, pdf_bytes, signatarios=signers)
-    assert accept(client, t1, ask_code(client, t1, email)).status_code == 200
+    assert accept(client, headers_a, t1, ask_code(client, headers_a, t1, email)).status_code == 200
     mid = client.get(f"/v1/envelopes/{eid}", headers=headers_a).json()
     assert mid["status"] == "PENDENTE" and mid["sha256Final"] is None
     assert callback.notified == []
     assert client.get(f"/v1/envelopes/{eid}/pdf", headers=headers_a).status_code == 409
-    assert accept(client, t2, ask_code(client, t2, email), name="Joao souza").status_code == 200
+    assert (
+        accept(
+            client, headers_a, t2, ask_code(client, headers_a, t2, email), name="Joao souza"
+        ).status_code
+        == 200
+    )
     done = client.get(f"/v1/envelopes/{eid}", headers=headers_a).json()
     assert done["status"] == "ASSINADO" and done["sha256Final"]
     assert len(callback.notified) == 1
@@ -301,7 +404,7 @@ def test_callback_assinado_com_hmac(
     monkeypatch.setattr(httpx, "post", fake_post)
     c = TestClient(create_app(settings, email=email))  # notificador real, rede falsa
     eid, (token,) = make(c, headers_a, pdf_bytes, callbackUrl="https://cliente.invalid/cb")
-    assert accept(c, token, ask_code(c, token, email)).status_code == 200
+    assert accept(c, headers_a, token, ask_code(c, headers_a, token, email)).status_code == 200
     assert len(calls) == 1
     call = calls[0]
     assert call["url"] == "https://cliente.invalid/cb"
@@ -328,44 +431,35 @@ def test_callback_que_falha_nao_quebra_o_aceite(monkeypatch: pytest.MonkeyPatch)
     HttpCallbackNotifier({"cliente-a": CALLBACK_SECRET}).notify(envelope)  # não lança
 
 
-def test_csrf_e_origem(client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes) -> None:
-    _, (token,) = make(client, headers_a, pdf_bytes)
-    form = client.post(f"/s/{token}/codigo", content=b"x=1", headers={"Content-Type": "text/plain"})
-    assert form.status_code == 415
-    urlenc = client.post(f"/s/{token}/codigo", data={"a": "b"})
-    assert urlenc.status_code == 415
-    cross = client.post(f"/s/{token}/codigo", json={}, headers={"Origin": "https://evil.invalid"})
-    assert cross.status_code == 403
-    site = client.post(f"/s/{token}/codigo", json={}, headers={"Sec-Fetch-Site": "cross-site"})
-    assert site.status_code == 403
-    same = client.post(f"/s/{token}/codigo", json={}, headers={"Origin": "http://testserver"})
-    assert same.status_code in (202, 503)
-
-
-def test_corpo_publico_grande_413(client: TestClient) -> None:
-    r = client.post("/s/x/aceite", content=b"{" + b" " * 5000 + b"}", headers=JSON)
+def test_corpo_grande_413(client: TestClient, headers_a: dict[str, str]) -> None:
+    r = client.post(
+        "/v1/assinaturas/x/aceite",
+        content=b"{" + b" " * 9000 + b"}",
+        headers={**headers_a, "Content-Type": "application/json"},
+    )
     assert r.status_code == 413
+
+
+def test_rotas_publicas_nao_existem(client: TestClient, headers_a: dict[str, str]) -> None:
+    """O fluxo é só interno: `/s/*` (página, PDF, código e aceite) não existe mais."""
+    for method, path in (
+        ("get", "/s/x"),
+        ("get", "/s/x/pdf"),
+        ("post", "/s/x/codigo"),
+        ("post", "/s/x/aceite"),
+    ):
+        r = client.request(method, path, json={} if method == "post" else None)
+        assert r.status_code == 404, path
+        r = client.request(method, path, headers=headers_a, json={} if method == "post" else None)
+        assert r.status_code == 404, path
 
 
 def test_rate_limit_por_token(
     client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes
 ) -> None:
     _, (token,) = make(client, headers_a, pdf_bytes)
-    codes = [client.get(f"/s/{token}/pdf").status_code for _ in range(35)]
+    codes = [view(client, headers_a, token, "/pdf").status_code for _ in range(35)]
     assert codes.count(200) == 30 and codes[-1] == 429
-
-
-def test_rate_limit_por_ip(client: TestClient) -> None:
-    codes = [client.get(f"/s/token-{n}").status_code for n in range(125)]
-    assert codes[:120] == [404] * 120 and set(codes[120:]) == {429}
-
-
-def test_pagina_escapa_html(
-    client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes
-) -> None:
-    _, (token,) = make(client, headers_a, pdf_bytes, titulo="<script>alert(1)</script>")
-    page = client.get(f"/s/{token}").text
-    assert "<script>alert(1)</script>" not in page and "&lt;script&gt;" in page
 
 
 def test_log_sem_dado_pessoal(
@@ -377,19 +471,19 @@ def test_log_sem_dado_pessoal(
 ) -> None:
     caplog.set_level("INFO")
     _, (token,) = make(client, headers_a, pdf_bytes)
-    code = ask_code(client, token, email)
-    accept(client, token, code)
-    accept(client, token, code)
+    code = ask_code(client, headers_a, token, email)
+    accept(client, headers_a, token, code)
+    accept(client, headers_a, token, code)
     # Só os logs do serviço: o do cliente de teste (httpx) imprime a URL, que em produção o
     # uvicorn silencia com --no-access-log (ver test_dockerfile_sem_access_log).
     log = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("rubrica_service"))
-    for secret in (token, code, "maria@exemplo.invalid", "Maria", "5511999990000"):
+    for secret in (token, code, "maria@exemplo.invalid", "Maria", "5511999990000", EVID["ip"]):
         assert secret not in log
     assert "envelope criado" in log
 
 
 def test_dockerfile_sem_access_log() -> None:
-    """O token está no caminho `/s/{token}`: o log de acesso do uvicorn o gravaria."""
+    """O token está no caminho `/v1/assinaturas/{token}`: o log de acesso do uvicorn o gravaria."""
     from pathlib import Path
 
     root = Path(__file__).parent.parent
