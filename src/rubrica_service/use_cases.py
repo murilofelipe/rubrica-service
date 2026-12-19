@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from rubrica_service import domain as d
 from rubrica_service.ports import EmailSender, PdfTools, Repository, RequestContext, Tx
@@ -33,6 +34,12 @@ class NewEnvelope:
     validity_days: int
     external_ref: str | None = None
     callback_url: str | None = None
+
+
+@dataclass(frozen=True)
+class History:
+    events: list[d.Event]
+    broken_at: int | None  # seq do primeiro evento inconsistente; None = cadeia íntegra
 
 
 @dataclass(frozen=True)
@@ -104,6 +111,25 @@ class Envelopes:
                 raise d.Conflict("externalRef já usado por um envelope ativo")
             hashes = {s.id: d.hash_token(tokens[s.id]) for s in signers}
             tx.add_envelope(envelope, data.pdf, hashes)
+            tx.append_event(
+                d.NewEvent(
+                    envelope_id,
+                    client,
+                    "CRIADO",
+                    now,
+                    client,
+                    data={
+                        "sha256Original": envelope.original_sha256,
+                        "signatarios": len(signers),
+                        "expiraEm": envelope.expires_at.isoformat(),
+                    },
+                    personal={
+                        "signatarios": [
+                            {"id": s.id, "nome": s.name, "email": s.email} for s in signers
+                        ]
+                    },
+                )
+            )
         logger.info(
             "envelope criado cliente=%s signatarios=%d paginas=%d", client, len(signers), pages
         )
@@ -124,8 +150,13 @@ class Envelopes:
             if envelope is None:
                 raise d.NotFound("envelope")
             pdf = tx.final_pdf(envelope_id)
-        if envelope.status != d.ASSINADO or pdf is None:
-            raise d.NotReady("envelope")
+            if envelope.status != d.ASSINADO or pdf is None:
+                raise d.NotReady("envelope")
+            tx.append_event(
+                d.NewEvent(
+                    envelope_id, client, "PDF_BAIXADO", self._now(), client, data={"pdf": "final"}
+                )
+            )
         return pdf
 
     def cancel(self, client: str, envelope_id: str) -> d.Envelope:
@@ -139,15 +170,38 @@ class Envelopes:
             if envelope.status != d.CANCELADO:
                 tx.cancel(envelope_id)
                 envelope.status = d.CANCELADO
+                tx.append_event(d.NewEvent(envelope_id, client, "CANCELADO", self._now(), client))
         logger.info("envelope cancelado cliente=%s", client)
         return envelope
 
     def erase(self, client: str, external_ref: str) -> int:
         """LGPD: apaga envelopes, PDFs e evidências de um `externalRef` do cliente."""
         with self._repo.transaction() as tx:
+            # Apaga o envelope e a chave dele (crypto-shredding). O histórico fica, e a exclusão
+            # entra nele como um evento novo: nada é reescrito.
             removed = tx.delete_by_external_ref(client, external_ref)
-        logger.info("exclusao lgpd cliente=%s removidos=%d", client, removed)
-        return removed
+            for envelope_id in removed:
+                tx.append_event(
+                    d.NewEvent(
+                        envelope_id,
+                        client,
+                        "EXCLUIDO_LGPD",
+                        self._now(),
+                        client,
+                        data={"motivo": "exclusão solicitada pelo controlador"},
+                    )
+                )
+        logger.info("exclusao lgpd cliente=%s removidos=%d", client, len(removed))
+        return len(removed)
+
+    def history(self, client: str, envelope_id: str) -> History:
+        """Histórico e verificação da cadeia. Continua disponível depois da exclusão LGPD."""
+        envelope_id = _uuid(envelope_id)
+        with self._repo.transaction() as tx:
+            events = tx.list_events(envelope_id, client)
+        if not events:
+            raise d.NotFound("envelope")
+        return History(events, d.verify_chain(events))
 
 
 @dataclass(frozen=True)
@@ -198,28 +252,61 @@ class Signing:
         if signer.blocked:
             raise d.Blocked("token bloqueado")
 
-    def view(self, client: str, token: str) -> SigningView:
+    @staticmethod
+    def _event(
+        tx: Tx,
+        ctx: RequestContext,
+        envelope: d.Envelope,
+        signer: d.Signer,
+        type_: str,
+        data: dict[str, Any] | None = None,
+        personal: dict[str, Any] | None = None,
+    ) -> d.Event:
+        """Evento do signatário, com a evidência de rede repassada pelo integrador (cifrada)."""
+        return tx.append_event(
+            d.NewEvent(
+                envelope.id,
+                envelope.client,
+                type_,
+                ctx.now,
+                ctx.client,
+                signer.id,
+                data or {},
+                {"ip": ctx.ip, "userAgent": ctx.user_agent, **(personal or {})},
+            )
+        )
+
+    def view(self, token: str, ctx: RequestContext) -> SigningView:
         with self._repo.transaction() as tx:
-            envelope, signer = self._find(tx, client, d.hash_token(token))
-        if signer.status != d.ASSINADO and envelope.effective_status(self._now()) in (
-            d.CANCELADO,
-            d.EXPIRADO,
-        ):
-            raise d.Gone("envelope")
-        if signer.blocked:
-            raise d.Blocked("token bloqueado")
+            envelope, signer = self._find(tx, ctx.client, d.hash_token(token))
+            if signer.status != d.ASSINADO and envelope.effective_status(ctx.now) in (
+                d.CANCELADO,
+                d.EXPIRADO,
+            ):
+                raise d.Gone("envelope")
+            if signer.blocked:
+                raise d.Blocked("token bloqueado")
+            self._event(tx, ctx, envelope, signer, "LINK_ABERTO")
         return SigningView(envelope, signer)
 
-    def original_pdf(self, client: str, token: str) -> bytes:
-        view = self.view(client, token)
+    def original_pdf(self, token: str, ctx: RequestContext) -> bytes:
         with self._repo.transaction() as tx:
-            return tx.original_pdf(view.envelope.id)
+            envelope, signer = self._find(tx, ctx.client, d.hash_token(token))
+            if signer.status != d.ASSINADO and envelope.effective_status(ctx.now) in (
+                d.CANCELADO,
+                d.EXPIRADO,
+            ):
+                raise d.Gone("envelope")
+            if signer.blocked:
+                raise d.Blocked("token bloqueado")
+            self._event(tx, ctx, envelope, signer, "PDF_BAIXADO", {"pdf": "original"})
+            return tx.original_pdf(envelope.id)
 
-    def request_code(self, client: str, token: str) -> None:
+    def request_code(self, token: str, ctx: RequestContext) -> None:
         token_hash = d.hash_token(token)
-        now = self._now()
+        now = ctx.now
         with self._repo.transaction() as tx:
-            envelope, signer = self._find(tx, client, token_hash, lock=True)
+            envelope, signer = self._find(tx, ctx.client, token_hash, lock=True)
             self._usable(envelope, signer)
             if signer.otp_sends >= d.OTP_MAX_SENDS:
                 raise d.TooManyRequests("limite de envios do código")
@@ -233,7 +320,8 @@ class Signing:
             signer.otp_sends += 1
             signer.otp_last_sent_at = now
             tx.save_signer(signer)
-            # Dentro da transação: se o envio falhar, o contador de reenvios volta junto.
+            self._event(tx, ctx, envelope, signer, "CODIGO_ENVIADO", {"envio": signer.otp_sends})
+            # Dentro da transação: se o envio falhar, o contador e o evento voltam junto.
             self._email.send_code(signer.email, code, envelope.title)
         logger.info("codigo enviado envio=%d", signer.otp_sends)
 
@@ -259,12 +347,17 @@ class Signing:
             cpf_ok = signer.cpf is None or (cpf is not None and d.same(cpf, signer.cpf))
             if not (code_ok and name_ok and cpf_ok):
                 signer.failed_attempts += 1
+                tx.save_signer(signer)  # a falha precisa ser gravada: sai sem erro, levanta depois
+                # Não diz qual dos três falhou (nem o código, o nome ou o CPF digitado entram).
+                attempt = {"tentativa": signer.failed_attempts}
+                self._event(tx, ctx, envelope, signer, "CODIGO_ERRADO", attempt)
                 if signer.failed_attempts >= d.MAX_FAILED_ATTEMPTS:
                     signer.blocked = True
+                    tx.save_signer(signer)
+                    self._event(tx, ctx, envelope, signer, "BLOQUEADO", attempt)
                     failure = d.Blocked("token bloqueado")
                 else:
                     failure = d.WrongCredentials("dados não conferem")
-                tx.save_signer(signer)  # a falha precisa ser gravada: sai sem erro, levanta depois
             else:
                 signer.status = d.ASSINADO
                 signer.signed_at = ctx.now
@@ -277,13 +370,39 @@ class Signing:
                 signer.otp_hash = None
                 signer.otp_expires_at = None
                 tx.save_signer(signer)
+                self._event(
+                    tx,
+                    ctx,
+                    envelope,
+                    signer,
+                    "ASSINADO_POR",
+                    {
+                        "metodo": d.METHOD_EMAIL_OTP,
+                        "versaoTextoAceite": d.ACCEPT_TEXT_VERSION,
+                        "sha256Documento": envelope.original_sha256,
+                    },
+                    {"nomeDigitado": signer.signed_name},
+                )
                 finalized = all(s.status == d.ASSINADO for s in envelope.signers)
                 if finalized:
                     envelope.status = d.ASSINADO
                     envelope.signed_at = ctx.now
-                    final = self._pdf.with_evidence(tx.original_pdf(envelope.id), envelope)
+                    # A página de evidências resume o histórico até a última assinatura (o
+                    # CONCLUIDO guarda o hash do PDF final, que só existe depois dela).
+                    history = tx.list_events(envelope.id, envelope.client)
+                    final = self._pdf.with_evidence(tx.original_pdf(envelope.id), envelope, history)
                     envelope.final_sha256 = d.sha256_hex(final)
                     tx.mark_signed(envelope, final)
+                    tx.append_event(
+                        d.NewEvent(
+                            envelope.id,
+                            envelope.client,
+                            "CONCLUIDO",
+                            ctx.now,
+                            d.SYSTEM_ACTOR,
+                            data={"sha256Final": envelope.final_sha256},
+                        )
+                    )
                 result = Accepted(envelope, finalized)
         if failure is not None:
             logger.warning("aceite recusado motivo=%s", failure.code)

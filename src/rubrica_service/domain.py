@@ -5,13 +5,16 @@ Só biblioteca padrão (`secrets`, `hashlib`, `hmac`): token, código e hashes s
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
+from typing import Any
 
 # --- Estados -----------------------------------------------------------------------------------
 PENDENTE = "PENDENTE"
@@ -126,6 +129,85 @@ class Signer:
     accept_text_version: str | None = None
     signed_name: str | None = None
     attested_by: str | None = None  # `iss` do integrador que atestou IP e user-agent
+
+
+# --- Histórico de eventos (append-only, encadeado por hash) -------------------------------------
+GENESIS_HASH = "0" * 64
+EVENT_TYPES = (
+    "CRIADO", "LINK_ABERTO", "CODIGO_ENVIADO", "CODIGO_ERRADO", "BLOQUEADO", "ASSINADO_POR",
+    "CONCLUIDO", "CANCELADO", "PDF_BAIXADO", "EXCLUIDO_LGPD",
+)  # fmt: skip
+SYSTEM_ACTOR = "rubrica-service"
+
+
+def canonical_json(value: Any) -> str:
+    """JSON canônico: chaves ordenadas, sem espaços, UTF-8 literal. É o que entra no hash."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+@dataclass(frozen=True)
+class NewEvent:
+    envelope_id: str
+    client: str  # dono do envelope (`iss` que o criou): não é dado pessoal
+    type: str
+    at: datetime
+    actor: str  # `iss` do integrador que atestou, ou SYSTEM_ACTOR
+    signer_id: str | None = None
+    data: dict[str, Any] = field(default_factory=dict)  # sem dado pessoal: fica em claro
+    personal: dict[str, Any] | None = None  # IP, user-agent, nomes: o adaptador cifra
+
+
+@dataclass
+class Event:
+    envelope_id: str
+    client: str
+    seq: int
+    type: str
+    at: datetime
+    actor: str
+    signer_id: str | None
+    data: str  # JSON canônico em texto (o hash não depende de reserialização)
+    personal_enc: bytes | None  # cifrado com a chave do envelope; é ISTO que entra no hash
+    prev_hash: str
+    hash: str
+    personal: dict[str, Any] | None = None  # decifrado; None se não houver ou se foi destruído
+    anonymized: bool = False  # havia dado pessoal e a chave do envelope foi destruída (LGPD)
+
+    def expected_hash(self) -> str:
+        body = canonical_json(
+            {
+                "envelopeId": self.envelope_id,
+                "cliente": self.client,
+                "seq": self.seq,
+                "tipo": self.type,
+                "ocorridoEm": self.at.astimezone(UTC).isoformat(),
+                "ator": self.actor,
+                "signatarioId": self.signer_id,
+                "dados": self.data,
+                "pessoal": base64.b64encode(self.personal_enc).decode()
+                if self.personal_enc is not None
+                else None,
+            }
+        )
+        return hashlib.sha256((self.prev_hash + body).encode()).hexdigest()
+
+
+def verify_chain(events: list[Event]) -> int | None:
+    """`seq` do primeiro evento inconsistente, ou None se a cadeia estiver íntegra.
+
+    Confere sequência sem buracos, elo com o hash anterior e o hash de cada linha. Só usa o que
+    está gravado (o dado pessoal entra cifrado), então segue verificável depois da anonimização.
+    """
+    previous = GENESIS_HASH
+    for position, event in enumerate(events, start=1):
+        if (
+            event.seq != position
+            or event.prev_hash != previous
+            or event.hash != event.expected_hash()
+        ):
+            return event.seq
+        previous = event.hash
+    return None
 
 
 @dataclass

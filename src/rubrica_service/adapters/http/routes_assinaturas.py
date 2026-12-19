@@ -47,25 +47,33 @@ def build_signing_router(
         if not limiter.allow(f"tok:{action}:{d.hash_token(token)}", limit, window):
             raise d.TooManyRequests("muitas tentativas, aguarde um pouco")
 
+    def context(client: str, evidence: EvidenciaIn) -> RequestContext:
+        return RequestContext(
+            client=client,
+            ip=evidence.ip,
+            user_agent=evidence.userAgent,
+            now=datetime.now(UTC),
+        )
+
     @router.get("/{token}", response_model=SigningViewOut)
     def view(
         token: str,
         client: str = Depends(require_client),
-        _: EvidenciaIn = Depends(evidence_headers),
+        evidence: EvidenciaIn = Depends(evidence_headers),
     ) -> SigningViewOut:
         throttle(token, "view", 60, 60)
-        found = signing.view(client, token)
+        found = signing.view(token, context(client, evidence))
         return signing_view_out(found.envelope, found.signer)
 
     @router.get("/{token}/pdf")
     def pdf(
         token: str,
         client: str = Depends(require_client),
-        _: EvidenciaIn = Depends(evidence_headers),
+        evidence: EvidenciaIn = Depends(evidence_headers),
     ) -> Response:
         throttle(token, "pdf", 30, 60)
         return Response(
-            signing.original_pdf(client, token),
+            signing.original_pdf(token, context(client, evidence)),
             media_type="application/pdf",
             headers={"Content-Disposition": 'inline; filename="documento.pdf"'},
         )
@@ -73,7 +81,7 @@ def build_signing_router(
     @router.post("/{token}/codigo", status_code=202)
     def code(token: str, body: CodeIn, client: str = Depends(require_client)) -> dict[str, str]:
         throttle(token, "codigo", 10, 60)
-        signing.request_code(client, token)
+        signing.request_code(token, context(client, body.evidencia))
         return {"status": "enviado"}
 
     @router.post("/{token}/aceite")
@@ -84,13 +92,9 @@ def build_signing_router(
         client: str = Depends(require_client),
     ) -> dict[str, str]:
         throttle(token, "aceite", 10, 60)
-        ctx = RequestContext(
-            client=client,
-            ip=body.evidencia.ip,
-            user_agent=body.evidencia.userAgent,
-            now=datetime.now(UTC),
+        result = signing.accept(
+            token, body.codigo, body.nome, body.cpf, context(client, body.evidencia)
         )
-        result = signing.accept(token, body.codigo, body.nome, body.cpf, ctx)
         if result.finalized:
             background.add_task(callback.notify, result.envelope)
         return {"status": "assinado"}

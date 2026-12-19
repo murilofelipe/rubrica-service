@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from rubrica_service.domain import Envelope, Signer
+from rubrica_service.domain import Envelope, Event, NewEvent, Signer
 
 
 class EmailSender(Protocol):
@@ -21,8 +21,8 @@ class PdfTools(Protocol):
         """Número de páginas. Lança InvalidRequest se não for um PDF utilizável."""
         ...
 
-    def with_evidence(self, original: bytes, envelope: Envelope) -> bytes:
-        """O original seguido da página de evidências."""
+    def with_evidence(self, original: bytes, envelope: Envelope, events: list[Event]) -> bytes:
+        """O original seguido da página de evidências (com o resumo do histórico)."""
         ...
 
 
@@ -66,7 +66,18 @@ class Tx(Protocol):
 
     def cancel(self, envelope_id: str) -> None: ...
 
-    def delete_by_external_ref(self, client: str, external_ref: str) -> int: ...
+    def delete_by_external_ref(self, client: str, external_ref: str) -> list[str]:
+        """Apaga envelopes, PDFs, signatários e a chave do envelope (crypto-shredding). Os eventos
+        ficam (são só de acréscimo), com os campos pessoais ilegíveis. Devolve os ids apagados."""
+        ...
+
+    def append_event(self, event: NewEvent) -> Event:
+        """Acrescenta ao histórico do envelope, na mesma transação da ação (encadeia o hash)."""
+        ...
+
+    def list_events(self, envelope_id: str, client: str) -> list[Event]:
+        """Em ordem de `seq`; vazio se não há histórico desse envelope para o cliente."""
+        ...
 
 
 class Repository(Protocol):

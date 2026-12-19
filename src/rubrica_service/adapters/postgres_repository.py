@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -38,6 +40,11 @@ class _PgTx:
                 envelope.created_at,
                 envelope.expires_at,
             ),
+        )
+        # Chave só deste envelope, para os campos pessoais do histórico (ver migration 0003).
+        self._conn.execute(
+            "INSERT INTO envelope_chaves (envelope_id, chave_cifrada) VALUES (%s, %s)",
+            (envelope.id, self._cipher.encrypt(os.urandom(32), f"{envelope.id}:chave")),
         )
         for s in envelope.signers:
             cpf_enc = self._cipher.encrypt(s.cpf.encode(), f"{s.id}:cpf") if s.cpf else None
@@ -98,11 +105,117 @@ class _PgTx:
     def cancel(self, envelope_id: str) -> None:
         self._conn.execute("UPDATE envelopes SET status=%s WHERE id=%s", (d.CANCELADO, envelope_id))
 
-    def delete_by_external_ref(self, client: str, external_ref: str) -> int:
-        cur = self._conn.execute(
-            "DELETE FROM envelopes WHERE client=%s AND external_ref=%s", (client, external_ref)
+    def delete_by_external_ref(self, client: str, external_ref: str) -> list[str]:
+        # A chave do envelope (envelope_chaves) sai em cascata: é o crypto-shredding. Os eventos
+        # não têm FK e o trigger os protege; sem a chave, os campos pessoais deles ficam ilegíveis.
+        rows = self._conn.execute(
+            "DELETE FROM envelopes WHERE client=%s AND external_ref=%s RETURNING id::text",
+            (client, external_ref),
+        ).fetchall()
+        return [row["id"] for row in rows]
+
+    def append_event(self, event: d.NewEvent) -> d.Event:
+        # Uma transação por vez acrescenta ao encadeamento de um envelope (a seq e o elo dependem
+        # do último evento). A trava de aviso vale até o fim da transação.
+        self._conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (event.envelope_id,)
         )
-        return cur.rowcount
+        last = self._conn.execute(
+            "SELECT seq, hash FROM envelope_eventos WHERE envelope_id=%s ORDER BY seq DESC LIMIT 1",
+            (event.envelope_id,),
+        ).fetchone()
+        seq = last["seq"] + 1 if last else 1
+        personal_enc = None
+        if event.personal is not None:
+            key = self._envelope_key(event.envelope_id)
+            if key is None:
+                raise RuntimeError("chave do envelope ausente")
+            personal_enc = AesGcmCipher(key).encrypt(
+                d.canonical_json(event.personal).encode(), f"{event.envelope_id}:{seq}:pessoal"
+            )
+        stored = d.Event(
+            envelope_id=event.envelope_id,
+            client=event.client,
+            seq=seq,
+            type=event.type,
+            at=event.at,
+            actor=event.actor,
+            signer_id=event.signer_id,
+            data=d.canonical_json(event.data),
+            personal_enc=personal_enc,
+            prev_hash=last["hash"] if last else d.GENESIS_HASH,
+            hash="",
+            personal=event.personal,
+        )
+        stored.hash = stored.expected_hash()
+        self._conn.execute(
+            "INSERT INTO envelope_eventos (envelope_id, seq, client, tipo, ocorrido_em, ator, "
+            "signatario_id, dados, pessoal, hash_anterior, hash) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                stored.envelope_id,
+                stored.seq,
+                stored.client,
+                stored.type,
+                stored.at,
+                stored.actor,
+                stored.signer_id,
+                stored.data,
+                stored.personal_enc,
+                stored.prev_hash,
+                stored.hash,
+            ),
+        )
+        return stored
+
+    def list_events(self, envelope_id: str, client: str) -> list[d.Event]:
+        rows = self._conn.execute(
+            "SELECT envelope_id::text AS envelope_id, client, seq, tipo, ocorrido_em, ator, "
+            "signatario_id::text AS signatario_id, dados, pessoal, hash_anterior, hash "
+            "FROM envelope_eventos WHERE envelope_id=%s AND client=%s ORDER BY seq",
+            (envelope_id, client),
+        ).fetchall()
+        key = self._envelope_key(envelope_id)
+        cipher = AesGcmCipher(key) if key else None
+        events = []
+        for row in rows:
+            enc = bytes(row["pessoal"]) if row["pessoal"] is not None else None
+            personal, anonymized = None, False
+            if enc is not None:
+                try:
+                    if cipher is None:
+                        raise ValueError("sem chave")
+                    personal = json.loads(
+                        cipher.decrypt(enc, f"{envelope_id}:{row['seq']}:pessoal").decode()
+                    )
+                except ValueError:
+                    anonymized = True  # chave destruída (LGPD); adulteração a cadeia acusa
+            events.append(
+                d.Event(
+                    envelope_id=row["envelope_id"],
+                    client=row["client"],
+                    seq=row["seq"],
+                    type=row["tipo"],
+                    at=row["ocorrido_em"],
+                    actor=row["ator"],
+                    signer_id=row["signatario_id"],
+                    data=row["dados"],
+                    personal_enc=enc,
+                    prev_hash=row["hash_anterior"],
+                    hash=row["hash"],
+                    personal=personal,
+                    anonymized=anonymized,
+                )
+            )
+        return events
+
+    def _envelope_key(self, envelope_id: str) -> bytes | None:
+        row = self._conn.execute(
+            "SELECT chave_cifrada FROM envelope_chaves WHERE envelope_id=%s", (envelope_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return self._cipher.decrypt(bytes(row["chave_cifrada"]), f"{envelope_id}:chave")
 
     # --- leitura -------------------------------------------------------------------------------
     def external_ref_in_use(self, client: str, external_ref: str) -> bool:

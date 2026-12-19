@@ -383,7 +383,8 @@ def test_dois_signatarios_so_finaliza_com_ambos(
     assert done["status"] == "ASSINADO" and done["sha256Final"]
     assert len(callback.notified) == 1
     final = client.get(f"/v1/envelopes/{eid}/pdf", headers=headers_a).content
-    assert "João Souza" in PdfReader(io.BytesIO(final)).pages[-1].extract_text()
+    evidence_pages = PdfReader(io.BytesIO(final)).pages[1:]  # depois do original
+    assert "João Souza" in "".join(p.extract_text() for p in evidence_pages)
 
 
 def test_callback_assinado_com_hmac(

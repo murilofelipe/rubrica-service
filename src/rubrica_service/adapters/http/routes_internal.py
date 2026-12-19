@@ -7,7 +7,13 @@ import logging
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from rubrica_service import domain as d
-from rubrica_service.adapters.http.schemas import CreateEnvelopeIn, EnvelopeOut, envelope_out
+from rubrica_service.adapters.http.schemas import (
+    CreateEnvelopeIn,
+    EnvelopeOut,
+    HistoryOut,
+    envelope_out,
+    history_out,
+)
 from rubrica_service.adapters.http.service_identity import NotAuthenticated
 from rubrica_service.use_cases import Envelopes, NewEnvelope
 
@@ -54,6 +60,10 @@ def build_internal_router(envelopes: Envelopes) -> APIRouter:
             media_type="application/pdf",
             headers={"Content-Disposition": 'attachment; filename="documento-assinado.pdf"'},
         )
+
+    @router.get("/envelopes/{envelope_id}/historico", response_model=HistoryOut)
+    def history(envelope_id: str, client: str = Depends(require_client)) -> HistoryOut:
+        return history_out(envelopes.history(client, envelope_id))
 
     @router.post("/envelopes/{envelope_id}/cancelar", response_model=EnvelopeOut)
     def cancel(envelope_id: str, client: str = Depends(require_client)) -> EnvelopeOut:

@@ -5,14 +5,16 @@ from __future__ import annotations
 import base64
 import binascii
 import ipaddress
+import json
 import re
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from rubrica_service import domain as d
+from rubrica_service.use_cases import History
 
 _EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
 _PHONE = re.compile(r"^\+?\d{10,15}$")
@@ -228,4 +230,49 @@ def signing_view_out(envelope: d.Envelope, signer: d.Signer) -> SigningViewOut:
         expiraEm=envelope.expires_at,
         textoAceite=d.ACCEPT_TEXT,
         versaoTextoAceite=d.ACCEPT_TEXT_VERSION,
+    )
+
+
+class EventOut(_Strict):
+    seq: int
+    tipo: str
+    ocorridoEm: datetime
+    ator: str  # `iss` do integrador que atestou, ou "rubrica-service"
+    signatarioId: str | None
+    dados: dict[str, Any]
+    pessoal: dict[str, Any] | None  # IP, user-agent, nomes; None depois da exclusão LGPD
+    anonimizado: bool
+    hashAnterior: str
+    hash: str
+
+
+class HistoryOut(_Strict):
+    envelopeId: str
+    verificacao: str  # "ok" ou "quebrada"
+    quebradaEm: int | None  # seq do primeiro evento inconsistente
+    ultimoHash: str
+    eventos: list[EventOut]
+
+
+def history_out(history: History) -> HistoryOut:
+    return HistoryOut(
+        envelopeId=history.events[0].envelope_id,
+        verificacao="ok" if history.broken_at is None else "quebrada",
+        quebradaEm=history.broken_at,
+        ultimoHash=history.events[-1].hash,
+        eventos=[
+            EventOut(
+                seq=e.seq,
+                tipo=e.type,
+                ocorridoEm=e.at,
+                ator=e.actor,
+                signatarioId=e.signer_id,
+                dados=json.loads(e.data),
+                pessoal=e.personal,
+                anonimizado=e.anonymized,
+                hashAnterior=e.prev_hash,
+                hash=e.hash,
+            )
+            for e in history.events
+        ],
     )
