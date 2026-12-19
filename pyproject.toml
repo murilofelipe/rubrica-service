@@ -1,0 +1,19 @@
+# pyproject.toml
+
+[project]
+name = "rubrica-service"
+version = "0.1.0"
+description = "Microsserviço de assinatura eletrônica avançada por evidências"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]

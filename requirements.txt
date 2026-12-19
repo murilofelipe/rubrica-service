@@ -1,0 +1,18 @@
+# requirements.txt
+
+fastapi==0.162.5
+uvicorn==0.54.0
+pydantic==2.14.4
+
+# JWT de serviço assinado (Ed25519); "crypto" traz o pacote cryptography (também usado no AES-GCM)
+PyJWT[crypto]==2.15.1
+
+# Postgres próprio (driver síncrono; as rotas são `def` e rodam em thread)
+psycopg[binary]==3.3.10
+
+# Página de evidências (reportlab) anexada ao PDF original (pypdf)
+reportlab==5.0.1
+pypdf==6.17.0
+
+# Chamadas HTTP de saída (e-mail provider e callback)
+httpx==0.28.1
