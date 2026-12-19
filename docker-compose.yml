@@ -1,0 +1,27 @@
+# Ambiente de DESENVOLVIMENTO: Postgres descartável + o serviço. Nada aqui é segredo de verdade.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: rubrica
+      POSTGRES_PASSWORD: rubrica-dev
+      POSTGRES_DB: rubrica
+    ports:
+      - "55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rubrica"]
+      interval: 5s
+      retries: 10
+
+  app:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      AMBIENTE: local
+      DATABASE_URL: postgresql://rubrica:rubrica-dev@db:5432/rubrica
+      # Chave só de desenvolvimento (32 bytes zero em base64). Em alpha/produção: gere uma nova.
+      PDF_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=

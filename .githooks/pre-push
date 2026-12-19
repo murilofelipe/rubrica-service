@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+#
+# Recusa push direto para branches protegidas (main e beta).
+#
+# Por que existe: proteção de branch no GitHub exige plano Pro em repositório
+# privado, então este hook faz o guard-rail localmente. Promoções e
+# lançamentos devem passar por PR (develop [alpha] -> beta -> main [produção]).
+# Ver docs/ambientes-e-branches.md.
+#
+# Emergência (hotfix com produção quebrada): git push --no-verify
+
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+if make -C "$ROOT" -n check >/dev/null 2>&1; then
+	if ! make -C "$ROOT" check; then
+		echo "✗ Push recusado: 'make check' falhou. Corrija antes de tentar de novo." >&2
+		exit 1
+	fi
+fi
+
+PROTECTED_BRANCHES="main beta"
+
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+	for branch in $PROTECTED_BRANCHES; do
+		if [ "$remote_ref" = "refs/heads/$branch" ]; then
+			cat >&2 <<-EOF
+
+			  ✗ Push direto para '$branch' recusado.
+
+			    '$branch' é protegida (costuma disparar deploy). Entregas entram por PR:
+			      1. git switch -c <tipo>/<descricao>
+			      2. git push -u origin <tipo>/<descricao>
+			      3. abra o PR com base em 'develop' (alpha); 'beta' só recebe de 'develop' e 'main' só de 'beta'
+
+			    Se você REALMENTE precisa (hotfix de produção): git push --no-verify
+
+			EOF
+			exit 1
+		fi
+	done
+done
+
+exit 0
