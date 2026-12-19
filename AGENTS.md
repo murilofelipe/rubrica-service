@@ -21,7 +21,7 @@
 7. **Um processo do uvicorn** (rate limit em memória). Não acrescente `--workers`.
 8. **Variável obrigatória ausente = boot recusado**, com mensagem que cita só o **nome** da variável.
 9. **Não é ICP-Brasil.** Não escreva em texto, UI ou doc que a assinatura tem presunção legal de ICP-Brasil.
-10. **A licença está em decisão do dono: NÃO crie arquivo `LICENSE`.**
+10. **Licença MIT** (`LICENSE`, "Copyright (c) 2026 Murilo S. F."). Conformidade e LGPD: `docs/conformidade.md`; mudou o tratamento de dado pessoal? Atualize-o.
 
 ## Rotas de leitura
 
@@ -30,6 +30,7 @@
 | Qualquer coisa | `docs/context-snapshot.md` |
 | Fluxo de assinatura, bloqueios, evidências | `src/rubrica_service/use_cases.py` e `domain.py` |
 | Rotas e contrato | `README.md`, `adapters/http/` |
+| Conformidade legal / LGPD | `docs/conformidade.md` |
 | Banco | `adapters/postgres_repository.py` e `adapters/migrations/` |
 | Backlog | `BACKLOG.md` |
 

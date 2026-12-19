@@ -5,7 +5,7 @@ signatários, conduz a assinatura (código de 6 dígitos por e-mail) e devolve o
 anexada. É **só interno**: a tela de assinatura fica no domínio do sistema integrador, que opera o serviço por HTTP
 (JWT de serviço) em nome do signatário, de forma transparente ao usuário. Não conhece aluno, plano nem academia.
 
-Licença: **a definir** (decisão do dono do repositório; até lá, nenhum arquivo `LICENSE`).
+Licença: [MIT](LICENSE). Conformidade legal (MP 2.200-2, LGPD, normas estaduais e municipais): [`docs/conformidade.md`](docs/conformidade.md).
 
 ## O que ele é, e o que NÃO é
 

@@ -45,4 +45,4 @@ Rotas e erros: `README.md`. JWT (mesmo formato do `ocr-service`): `alg: EdDSA`; 
 - Chave `PDF_ENCRYPTION_KEY`: trocar sem recifrar os PDFs existentes os torna ilegíveis (ver `BACKLOG.md`).
 - Um processo do uvicorn.
 - A natureza **só interna** do serviço (sem domínio público, sem rota sem JWT além de `/health`): a tela de assinatura é do integrador.
-- Licença do repositório: decisão do dono (MIT).
+- Licença MIT (decisão do dono); `docs/conformidade.md` descreve o papel de operador na LGPD.

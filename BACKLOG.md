@@ -27,10 +27,18 @@
   - [x] Migration 0003, trigger, chave por envelope, `GET /v1/envelopes/{id}/historico`
   - [x] Testes: cadeia íntegra, UPDATE/DELETE recusados, adulteração detectada, LGPD sem reescrever linha
 
+### Story 1.4: Licença MIT e conformidade legal [ENTREGUE na branch claude/rubrica-mvp] (issue #3)
+- **Descrição:** `LICENSE` MIT; `docs/conformidade.md` (base legal, LGPD, retenção, exclusão, normas MS e Anastácio pesquisadas com fonte).
+- **Não-Objetivos:** parecer jurídico; revisar o conteúdo do contrato (do integrador).
+- **Tarefas:**
+  - [x] LICENSE e README sem "licença a definir"
+  - [x] docs/conformidade.md
+  - [ ] Advogada revisa texto de aceite, página de evidências e conformidade.md (ver Story 2.2)
+
 ## Épico 2 — Para ir ao ar
 
 ### Story 2.1: Implantação alpha
-- **Questões em Aberto:** licença (dono; decidida: MIT).
+- **Questões em Aberto:** nenhuma (licença decidida: MIT).
 - **Tarefas:**
   - [ ] Linha e contrato no documento central do ecossistema
   - [ ] App e Postgres no Coolify; variáveis do `.env.example`; desligar log de acesso do proxy em `/v1/assinaturas/*`

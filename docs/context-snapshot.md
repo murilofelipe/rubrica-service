@@ -13,7 +13,7 @@ já com o nome final `rubrica-service` (`aud=rubrica-service`, `scope=rubrica`).
   signatário, página de evidências (reportlab) anexada (pypdf), callback com HMAC, cifra AES-GCM em repouso, migrations com checksum.
 - Testes: pytest contra Postgres descartável (o conftest cria e apaga o próprio banco).
 - **Não implantado.** Falta: linha no documento central do ecossistema, app e Postgres no Coolify (sem domínio público), variáveis,
-  revisão jurídica do texto de aceite e da página de evidências, licença.
+  revisão jurídica do texto de aceite, da página de evidências e de `docs/conformidade.md`.
 
 ## Decisões
 - Token de 32 bytes (`secrets.token_urlsafe`); só SHA-256 no banco. Código de 6 dígitos; só HMAC (chave = hash do token).
@@ -29,7 +29,7 @@ já com o nome final `rubrica-service` (`aud=rubrica-service`, `scope=rubrica`).
 
 ## Regras inegociáveis
 Ver `AGENTS.md` (repositório público sem segredo/dado pessoal; sem PDF/dado pessoal em log; cifra em repouso; JWT em `/v1`;
-miolo sem framework; migration imutável; um processo; sem arquivo `LICENSE`).
+miolo sem framework; migration imutável; um processo; `LICENSE` MIT; `docs/conformidade.md`).
 
 ## Como verificar
 `make check` → `make test` → para rota nova, `make run-dev` e `curl`.
