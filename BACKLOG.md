@@ -8,17 +8,25 @@
 - **Tarefas:**
   - [x] Migrations com runner e checksum; Postgres próprio
   - [x] Rotas `/v1` com JWT de serviço e isolamento por cliente
-  - [x] Rotas públicas `/s/{token}` com bloqueio, rate limit, CSRF e CSP
+  - [x] Fluxo de assinatura com bloqueio e rate limit (no MVP público em `/s/{token}`; hoje interno, ver Story 1.2)
   - [x] Página de evidências e hash do PDF final; callback HMAC
   - [x] Exclusão por `externalRef`; testes; Dockerfile; docs
+
+### Story 1.2: Assinatura só interna, operada pelo integrador [ENTREGUE na branch claude/rubrica-mvp] (issue #1)
+- **Descrição:** remove `/s/{token}` e a página; rotas `/v1/assinaturas/{token}` com evidência de rede repassada pelo integrador.
+- **Não-Objetivos:** o serviço não valida que o IP informado é o real (confia no integrador autenticado, que é gravado como `atestadoPor`).
+- **Tarefas:**
+  - [x] `GET /v1/assinaturas/{token}` (+ `/pdf`), `POST .../codigo`, `POST .../aceite` com `evidencia`
+  - [x] Token só do cliente que criou o envelope; `POST /v1/envelopes` devolve o `token`
+  - [x] Fora `PUBLIC_BASE_URL`, `TRUST_PROXY`, CSRF/CSP, página HTML
 
 ## Épico 2 — Para ir ao ar
 
 ### Story 2.1: Implantação alpha
-- **Questões em Aberto:** domínio público da página (dono); licença (dono).
+- **Questões em Aberto:** licença (dono; decidida: MIT).
 - **Tarefas:**
   - [ ] Linha e contrato no documento central do ecossistema
-  - [ ] App e Postgres no Coolify; variáveis do `.env.example`; `TRUST_PROXY=true`; desligar log de acesso do proxy em `/s/*`
+  - [ ] App e Postgres no Coolify; variáveis do `.env.example`; desligar log de acesso do proxy em `/v1/assinaturas/*`
   - [ ] Par de chaves do `fitness-api` e segredo de callback
   - [ ] Validar o build da imagem (`make ci`; o daemon Docker não estava disponível na sessão do MVP)
 

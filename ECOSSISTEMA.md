@@ -13,7 +13,8 @@ contrato HTTP, e atualize o central quando mudar algo ali.
 ## Papel
 
 Serviço genérico de assinatura eletrônica avançada por evidências (MP 2.200-2/2001, art. 10, § 2º). Recebe um PDF pronto
-e os dados dos signatários, conduz a assinatura e devolve o PDF final com a página de evidências. **Não conhece aluno,
+e os dados dos signatários, conduz a assinatura (o integrador opera as rotas `/v1/assinaturas/{token}` em nome do signatário,
+na tela do próprio sistema, repassando IP e user-agent) e devolve o PDF final com a página de evidências. **Não conhece aluno,
 plano nem academia.** Roda como app único no Coolify (Dockerfile, sem compose), com Postgres próprio.
 
 ## Consumidores
@@ -43,4 +44,5 @@ Rotas e erros: `README.md`. JWT (mesmo formato do `ocr-service`): `alg: EdDSA`; 
 - Migration já aplicada (imutável).
 - Chave `PDF_ENCRYPTION_KEY`: trocar sem recifrar os PDFs existentes os torna ilegíveis (ver `BACKLOG.md`).
 - Um processo do uvicorn.
-- Domínio público da página de assinatura (`PUBLIC_BASE_URL`) e licença do repositório: decisão do dono.
+- A natureza **só interna** do serviço (sem domínio público, sem rota sem JWT além de `/health`): a tela de assinatura é do integrador.
+- Licença do repositório: decisão do dono (MIT).

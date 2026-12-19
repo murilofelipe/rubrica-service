@@ -1,8 +1,9 @@
 # rubrica-service
 
 Microsserviço simples de **assinatura eletrônica avançada por evidências**. Recebe um PDF pronto e os dados dos
-signatários, conduz a assinatura (link + código de 6 dígitos por e-mail) e devolve o PDF final com uma página de
-evidências anexada. Não conhece aluno, plano nem academia: qualquer sistema integra por HTTP.
+signatários, conduz a assinatura (código de 6 dígitos por e-mail) e devolve o PDF final com uma página de evidências
+anexada. É **só interno**: a tela de assinatura fica no domínio do sistema integrador, que opera o serviço por HTTP
+(JWT de serviço) em nome do signatário, de forma transparente ao usuário. Não conhece aluno, plano nem academia.
 
 Licença: **a definir** (decisão do dono do repositório; até lá, nenhum arquivo `LICENSE`).
 
@@ -23,13 +24,17 @@ Licença: **a definir** (decisão do dono do repositório; até lá, nenhum arqu
 ## Como funciona
 
 ```
-cliente (sistema) ──JWT de serviço──> POST /v1/envelopes ──> link /s/{token} por signatário
-signatário ── abre o link ── pede código (e-mail) ── digita código + nome (+ CPF) ──> assinatura registrada
+integrador ──JWT──> POST /v1/envelopes ──> token de cada signatário (só nessa resposta)
+integrador monta o link na PRÓPRIA tela: https://sistema.exemplo.com/assinar/{token}
+signatário abre a tela do integrador; o backend do integrador chama, em nome dele:
+  GET  /v1/assinaturas/{token}          dados da tela (título, nome, status, exige CPF)  + /pdf
+  POST /v1/assinaturas/{token}/codigo   envia o código de 6 dígitos ao e-mail do signatário
+  POST /v1/assinaturas/{token}/aceite   código + nome (+ CPF) ──> assinatura registrada
 último signatário assina ──> página de evidências anexada, SHA-256 final, status ASSINADO, callback assinado (HMAC)
-cliente ── GET /v1/envelopes/{id} (confirma) ── GET /v1/envelopes/{id}/pdf
+integrador ── GET /v1/envelopes/{id} (confirma) ── GET /v1/envelopes/{id}/pdf
 ```
 
-Um cliente só enxerga os envelopes que criou (o `iss` do JWT).
+Um cliente só enxerga os envelopes que criou (o `iss` do JWT) e só opera token de envelope que ele criou (senão 404).
 
 ## Contrato das rotas internas (`/v1`, JWT de serviço)
 
@@ -57,7 +62,8 @@ algoritmo vem de uma lista fixa, nunca do JWT. Corpo com `Content-Length` obriga
 do cliente (409 se repetir). `callbackUrl` só é aceito para cliente com segredo em `CALLBACK_SECRETS`. Se o signatário
 tiver CPF, ele é exigido na assinatura.
 
-Resposta (o `assinaturaUrl` só aparece **aqui**: o banco guarda só o SHA-256 do token):
+Resposta (o `token` de cada signatário só aparece **aqui**: o banco guarda só o SHA-256 dele; o link da tela é
+montado pelo integrador):
 
 ```json
 {
@@ -65,13 +71,13 @@ Resposta (o `assinaturaUrl` só aparece **aqui**: o banco guarda só o SHA-256 d
   "externalRef": "contrato-123", "criadoEm": "...", "expiraEm": "...", "assinadoEm": null,
   "sha256Original": "252ac4...", "sha256Final": null,
   "signatarios": [{"nome": "Maria da Silva", "email": "maria@exemplo.com", "celular": "+5511999990000",
-    "status": "PENDENTE", "assinaturaUrl": "https://assinar.exemplo.com/s/8Ip4KEMK...", "evidencia": null}]
+    "status": "PENDENTE", "token": "8Ip4KEMK...", "evidencia": null}]
 }
 ```
 
 ### `GET /v1/envelopes/{id}`
-Mesmo formato, sem `assinaturaUrl`; `evidencia` (`assinadoEm`, `ip`, `userAgent`, `metodo`, `versaoTextoAceite`,
-`sha256Documento`) aparece por signatário assinado. `status`: `PENDENTE`, `ASSINADO`, `CANCELADO` ou `EXPIRADO`
+Mesmo formato, sem `token`; `evidencia` (`assinadoEm`, `ip`, `userAgent`, `metodo`, `versaoTextoAceite`,
+`sha256Documento`, `atestadoPor`) aparece por signatário assinado. `status`: `PENDENTE`, `ASSINADO`, `CANCELADO` ou `EXPIRADO`
 (derivado da validade vencida).
 
 ### `GET /v1/envelopes/{id}/pdf`
@@ -94,37 +100,47 @@ Sempre JSON `{"error": "...", "motivo": "..."}` sem stack trace nem eco do conte
 token bloqueado), 404, 409, 410 (expirado/cancelado), 411/413 (enquadramento), 415, 422, 429 (com `Retry-After`), 503
 (e-mail indisponível).
 
-## Rotas públicas (`/s/{token}`, só o token autoriza)
+## Rotas de assinatura (`/v1/assinaturas/{token}`, JWT de serviço)
+
+O backend do integrador as chama em nome do signatário (o token é o que veio no link). Só vale para o cliente que criou
+o envelope (outro cliente recebe 404, igual a token inexistente).
+
+**Evidência repassada pelo integrador** (obrigatória em todas): `evidencia` com `ip` (IPv4 ou IPv6 válido) e `userAgent`
+(1 a 512 caracteres, sem caractere de controle). Nos POST vai no corpo; nos GET vai nos cabeçalhos `X-Evidencia-Ip` e
+`X-Evidencia-User-Agent`. O serviço grava o IP, o user-agent e o `iss` do integrador que **atestou** (quem repassou), mais a
+data e a hora **do servidor** do rubrica. O integrador deve repassar o IP e o user-agent reais do navegador do signatário.
 
 | Rota | O que faz |
 |---|---|
-| `GET /s/{token}` | Página HTML mobile (sem framework JS) com o PDF em `<iframe>` e o formulário de assinatura. |
-| `GET /s/{token}/pdf` | PDF original, para o `<iframe>`. |
-| `POST /s/{token}/codigo` | Corpo `{}`. Envia código de 6 dígitos ao e-mail do signatário (vale 10 min; 60 s entre envios, máx. 5). |
-| `POST /s/{token}/aceite` | Corpo `{"codigo":"123456","nome":"Maria da Silva","cpf":"..."}`. Nome conferido sem acento e sem diferença de caixa. |
+| `GET /v1/assinaturas/{token}` | `{titulo, signatario:{nome, emailMascarado}, status, exigeCpf, expiraEm, textoAceite, versaoTextoAceite}`. `status` é do signatário (`PENDENTE` ou `ASSINADO`). |
+| `GET /v1/assinaturas/{token}/pdf` | O PDF original (`application/pdf`), para o integrador exibir. |
+| `POST /v1/assinaturas/{token}/codigo` | Corpo `{"evidencia": {...}}`. Envia código de 6 dígitos ao e-mail do signatário (vale 10 min; 60 s entre envios, máx. 5). 202. |
+| `POST /v1/assinaturas/{token}/aceite` | Corpo `{"codigo":"123456","nome":"Maria da Silva","cpf":"...","evidencia":{...}}`. Nome conferido sem acento e sem diferença de caixa. |
+
+Erros: 404 (token inexistente ou de outro cliente), 410 (envelope cancelado ou expirado), 409 (já assinado), 403 (token
+bloqueado), 422 (evidência ausente ou inválida; código, nome ou CPF não conferem), 429 (com `Retry-After`).
 
 Defesas: token de 32 bytes (`secrets.token_urlsafe`), só o SHA-256 no banco; código gerado com `secrets`, só o HMAC
-guardado; comparações em tempo constante; **5 erros (código, nome ou CPF) bloqueiam o token**; limite por IP
-(120/min) e por token em memória; POST público só aceita JSON (`Content-Type: application/json`), com `Origin` igual ao
-`Host` e sem `Sec-Fetch-Site: cross-site` (CSRF); CSP restrita com nonce, `frame-ancestors 'self'`, `no-store`,
-`nosniff`, `no-referrer`.
+guardado; comparações em tempo constante; **5 erros (código, nome ou CPF) bloqueiam o token**; limite por token em
+memória (o IP não serve de chave: quem chama é o integrador). Não há rota pública: `/s/*` não existe e, fora de `/v1`, só
+`/health` responde sem credencial.
 
 ## Variáveis de ambiente
 
 Ver `.env.example`. Obrigatórias sempre: `DATABASE_URL`, `PDF_ENCRYPTION_KEY` (base64 de 32 bytes). Fora de
-`local`/`teste` também: `SERVICE_JWT_PUBLIC_KEYS`, `PUBLIC_BASE_URL` (https), `EMAIL_PROVIDER_SERVICE_URL`,
-`EMAIL_PROVIDER_SERVICE_TOKEN`, `EMAIL_FROM`. Opcionais: `EMAIL_FROM_NAME`, `CALLBACK_SECRETS`, `TRUST_PROXY`,
-`MAX_BODY_BYTES`. Variável obrigatória ausente recusa o boot, e a mensagem cita só o **nome** dela.
-
-`TRUST_PROXY=true` só atrás do proxy do Coolify: o IP gravado como evidência é a entrada **mais à direita** de
-`X-Forwarded-For` (a que o proxy acrescentou; as da esquerda o cliente forja). Sem a variável, `X-Forwarded-For` é ignorado.
+`local`/`teste` também: `SERVICE_JWT_PUBLIC_KEYS`, `EMAIL_PROVIDER_SERVICE_URL`, `EMAIL_PROVIDER_SERVICE_TOKEN`,
+`EMAIL_FROM`. Opcionais: `EMAIL_FROM_NAME`, `CALLBACK_SECRETS`, `MAX_BODY_BYTES`. Variável obrigatória ausente recusa o
+boot, e a mensagem cita só o **nome** dela. (`PUBLIC_BASE_URL` e `TRUST_PROXY` deixaram de existir: o serviço não tem
+domínio público nem lê `X-Forwarded-For`.)
 
 ## Como integrar
 
 1. `make chave-cliente CLIENTE=meu-sistema` gera o par Ed25519 (só imprime). A pública entra no JSON
    `SERVICE_JWT_PUBLIC_KEYS` (`{"meu-sistema": "<PEM>"}`; aceita lista de PEM para rotação); a privada fica só no sistema cliente.
 2. Se quiser callback, defina `CALLBACK_SECRETS` (`{"meu-sistema": "<32+ caracteres>"}`) e guarde o mesmo segredo no cliente.
-3. O cliente emite um JWT curto a cada chamada, cria o envelope e entrega o `assinaturaUrl` ao signatário (e-mail, WhatsApp...).
+3. O cliente emite um JWT curto a cada chamada, cria o envelope e monta, na tela dele, o link com o `token` de cada
+   signatário (entregue por e-mail, WhatsApp...). A tela do cliente chama `/v1/assinaturas/{token}/...` pelo backend,
+   repassando o IP e o user-agent reais do signatário em `evidencia`.
 4. Ao receber o callback (ou por consulta), confere `status == ASSINADO` em `GET /v1/envelopes/{id}` e baixa o PDF final.
 5. Retenção e exclusão (LGPD): o cliente decide o prazo e chama `DELETE /v1/envelopes?externalRef=...` ao fim dele.
 
@@ -134,8 +150,8 @@ O código de verificação sai pelo `email-provider-services` do ecossistema (`P
 
 PDF original e final **cifrados em repouso** (AES-256-GCM, nonce aleatório, contexto amarrado ao registro) e o CPF também.
 O log registra só contagens e códigos fixos: nunca PDF, token, código, e-mail ou nome. O log de acesso do uvicorn fica
-**desligado** (`--no-access-log`) porque o token está no caminho `/s/{token}`; se houver proxy na frente, desligue
-também o log de acesso dele para `/s/*`. Sem segredo no repositório: os testes geram chaves em memória.
+**desligado** (`--no-access-log`) porque o token está no caminho `/v1/assinaturas/{token}`; se houver proxy na frente,
+desligue também o log de acesso dele para essa rota. Sem segredo no repositório: os testes geram chaves em memória.
 
 ## Desenvolvimento
 
@@ -152,5 +168,5 @@ controle e checksum. **Nunca edite uma migration aplicada** (o boot recusa); cri
 
 ## Limites conhecidos
 
-Um único processo do uvicorn (o rate limit é em memória); callback sem fila de reenvio; sem domínio próprio do serviço
-no repositório (definir em `PUBLIC_BASE_URL`). Ver `BACKLOG.md`.
+Um único processo do uvicorn (o rate limit é em memória); callback sem fila de reenvio. O IP e o user-agent do signatário
+são atestados pelo integrador (o serviço confia no `iss` autenticado, não os observa). Ver `BACKLOG.md`.

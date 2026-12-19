@@ -8,11 +8,12 @@
 1. **O repositório é PÚBLICO.** Nunca commite segredo, chave, `.env`, e-mail real, CPF, telefone nem PDF de verdade.
    Testes geram chaves em memória e usam dados fictícios (`@exemplo.invalid`, CPF de teste válido sintético).
 2. **Dado pessoal e PDF nunca vão para log, mensagem de erro ou eco de validação.** Log só com contagens e códigos fixos.
-   O token está no caminho `/s/{token}`: o log de acesso do uvicorn fica desligado (`--no-access-log`); um teste confere.
+   O token está no caminho `/v1/assinaturas/{token}`: o log de acesso do uvicorn fica desligado (`--no-access-log`); um teste confere.
 3. **Cifra em repouso:** PDF original/final e CPF passam por `AesGcmCipher` (no adaptador do banco). Não grave em claro.
 4. **Toda rota interna vive sob `/v1/` e exige JWT de serviço** (`aud=rubrica-service`, `scope=rubrica`, lista fixa de
-   algoritmos, validade ≤ 5 min), autenticado no middleware ANTES de ler o corpo. Só `/health` e `/s/*` não usam JWT; um
-   teste reprova rota nova fora de `/v1/`, `/health` e `/s/`. Cada cliente (`iss`) só vê o que criou.
+   algoritmos, validade ≤ 5 min), autenticado no middleware ANTES de ler o corpo. **O serviço é só interno: não há rota pública**
+   (a tela de assinatura é do integrador). Só `/health` não usa JWT; um teste reprova rota nova fora de `/v1/` e `/health`.
+   Cada cliente (`iss`) só vê e só opera o que criou (token de outro cliente = 404).
 5. **Regra de dependência (Clean Architecture):** `domain.py`, `ports.py` e `use_cases.py` não importam `fastapi`,
    `pydantic`, `psycopg`, `httpx`, `jwt`, `pypdf`, `reportlab`, `cryptography` nem `adapters/` (um teste confere).
    Adaptador só é alcançado pela porta; `main.py` monta tudo.
