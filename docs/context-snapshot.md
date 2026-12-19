@@ -23,6 +23,8 @@ já com o nome final `rubrica-service` (`aud=rubrica-service`, `scope=rubrica`).
 - IP e user-agent do signatário vêm do integrador (`evidencia`); o `iss` que atestou é gravado (`signers.attested_by`). Data e hora são do servidor.
 - O cliente só opera token de envelope que criou (404 caso contrário); `POST /v1/envelopes` devolve o `token` (só ali).
 - Log de acesso do uvicorn desligado: o token está na URL.
+- **Histórico** `envelope_eventos` (migration 0003): append-only por trigger, hash encadeado (`sha256(hash_anterior || json canônico)`), gravado na transação da ação. Campos pessoais cifrados com chave por envelope (`envelope_chaves`); o hash cobre o texto cifrado. LGPD = apagar a chave (crypto-shredding) + evento `EXCLUIDO_LGPD`; o histórico não tem FK para o envelope. Rota `GET /v1/envelopes/{id}/historico` com `verificacao`.
+- A página de evidências resume o histórico até a última assinatura e imprime o hash do último evento (o `CONCLUIDO` guarda o hash do PDF final e vem depois).
 - Validade do envelope em dias (`validadeDias`); `EXPIRADO` é derivado, nunca gravado.
 
 ## Regras inegociáveis

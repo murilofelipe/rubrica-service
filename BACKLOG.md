@@ -20,6 +20,13 @@
   - [x] Token só do cliente que criou o envelope; `POST /v1/envelopes` devolve o `token`
   - [x] Fora `PUBLIC_BASE_URL`, `TRUST_PROXY`, CSRF/CSP, página HTML
 
+### Story 1.3: Histórico imutável de eventos, encadeado por hash [ENTREGUE na branch claude/rubrica-mvp] (issue #2)
+- **Descrição:** `envelope_eventos` append-only (trigger), hash encadeado, eventos na transação da ação, crypto-shredding LGPD, rota `/historico`, resumo na página de evidências.
+- **Não-Objetivos:** âncora externa da cadeia (carimbo de tempo, blockchain): quem controla o banco pode refazer a cadeia.
+- **Tarefas:**
+  - [x] Migration 0003, trigger, chave por envelope, `GET /v1/envelopes/{id}/historico`
+  - [x] Testes: cadeia íntegra, UPDATE/DELETE recusados, adulteração detectada, LGPD sem reescrever linha
+
 ## Épico 2 — Para ir ao ar
 
 ### Story 2.1: Implantação alpha
@@ -40,6 +47,7 @@
 - [ ] Rotação da `PDF_ENCRYPTION_KEY` (chave versionada + recifra)
 - [ ] Rate limit compartilhado se houver mais de um processo
 - [ ] Lembrete ao signatário pendente; envio do link pelo próprio serviço (hoje o cliente entrega o link)
+- [ ] Âncora externa do hash do histórico (carimbo de tempo de terceiro) e política de retenção dos backups com a chave do envelope
 - [ ] Retenção automática (hoje a exclusão é por chamada do cliente)
 - [ ] Teto de tamanho/páginas de PDF configurável por variável; varredura do PDF recebido
 - [ ] Atualizar a lista de dependências fixadas (as versões vieram do `ocr-service`)

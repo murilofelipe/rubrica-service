@@ -86,8 +86,24 @@ O PDF final (`application/pdf`). **409** enquanto não estiver `ASSINADO`.
 ### `POST /v1/envelopes/{id}/cancelar`
 Cancela um envelope não assinado (idempotente; **409** se já assinado). Devolve o envelope.
 
+### `GET /v1/envelopes/{id}/historico`
+O histórico do envelope e a verificação da cadeia (ver "Histórico imutável"). Continua respondendo depois da exclusão LGPD.
+
+```json
+{"envelopeId": "d47406cf-...", "verificacao": "ok", "quebradaEm": null, "ultimoHash": "9f2c...",
+ "eventos": [{"seq": 1, "tipo": "CRIADO", "ocorridoEm": "...", "ator": "fitness-api", "signatarioId": null,
+   "dados": {"sha256Original": "252ac4...", "signatarios": 1, "expiraEm": "..."},
+   "pessoal": {"signatarios": [{"id": "...", "nome": "Maria da Silva", "email": "maria@exemplo.com"}]},
+   "anonimizado": false, "hashAnterior": "000...0", "hash": "b974..."}]}
+```
+
+`verificacao`: `ok` ou `quebrada` (`quebradaEm` = `seq` do primeiro evento inconsistente). `pessoal` (IP, user-agent, nomes)
+vira `null` com `anonimizado: true` depois da exclusão LGPD.
+
 ### `DELETE /v1/envelopes?externalRef=...` (LGPD)
-Apaga envelopes, PDFs e evidências do cliente com aquele `externalRef`. Resposta `{"removidos": N}` (0 se não houver).
+Apaga envelopes, PDFs, signatários, CPF e a **chave do envelope** do cliente com aquele `externalRef`; o histórico fica,
+com os campos pessoais ilegíveis e um evento `EXCLUIDO_LGPD` novo (ver "Histórico imutável"). Resposta `{"removidos": N}`
+(0 se não houver).
 
 ### Callback
 Quando todos assinam, `POST callbackUrl` com corpo `{"envelopeId":"...","status":"ASSINADO"}` e o cabeçalho
@@ -125,6 +141,31 @@ guardado; comparações em tempo constante; **5 erros (código, nome ou CPF) blo
 memória (o IP não serve de chave: quem chama é o integrador). Não há rota pública: `/s/*` não existe e, fora de `/v1`, só
 `/health` responde sem credencial.
 
+## Histórico imutável (evidência no banco)
+
+Cada envelope tem um histórico em `envelope_eventos`, **só de acréscimo**: um trigger do banco recusa `UPDATE`, `DELETE` e
+`TRUNCATE`. Cada evento é gravado **na mesma transação da ação** (se a ação falha, o evento volta junto) com data e hora do
+servidor, ator (o `iss` do integrador que atestou, ou `rubrica-service`), IP e user-agent repassados e os dados do evento.
+
+Tipos: `CRIADO`, `LINK_ABERTO`, `CODIGO_ENVIADO`, `CODIGO_ERRADO`, `BLOQUEADO` (5º erro), `ASSINADO_POR`, `CONCLUIDO` (traz o
+`sha256Final`), `CANCELADO`, `PDF_BAIXADO` (original ou final) e `EXCLUIDO_LGPD`. O código, o nome e o CPF digitados nunca são
+gravados.
+
+**Cadeia:** `hash = SHA-256(hash_anterior || JSON canônico do evento)`, JSON com chaves ordenadas, sem espaços, UTF-8
+(`envelopeId`, `cliente`, `seq`, `tipo`, `ocorridoEm` em UTC, `ator`, `signatarioId`, `dados` e `pessoal`); o primeiro evento
+usa `hash_anterior` de 64 zeros. Alterar ou apagar uma linha por fora do trigger (por exemplo, o dono do banco) quebra a
+cadeia, e `GET .../historico` responde `verificacao: "quebrada"`.
+
+**LGPD sem quebrar a cadeia (crypto-shredding):** os campos pessoais do evento ficam **cifrados com uma chave por
+envelope** (AES-256-GCM; a chave fica em `envelope_chaves`, ela própria cifrada com a `PDF_ENCRYPTION_KEY`) e o hash cobre o
+texto **cifrado**. A exclusão apaga o envelope e a chave e acrescenta `EXCLUIDO_LGPD`: nenhuma linha antiga é reescrita, os
+campos pessoais ficam irrecuperáveis e a cadeia segue verificável. Atenção: backups do banco feitos antes da exclusão ainda
+têm a chave; a política de retenção dos backups precisa cobrir esse prazo.
+
+**O que a cadeia não prova sozinha:** quem controla o banco inteiro pode apagar o fim da cadeia ou refazê-la. Para ancorar,
+a página de evidências do PDF final imprime o **hash do último evento** até a última assinatura (o `CONCLUIDO`, com o hash do
+PDF final, vem logo depois e se encadeia nele), e o integrador pode guardar o `ultimoHash` do histórico.
+
 ## Variáveis de ambiente
 
 Ver `.env.example`. Obrigatórias sempre: `DATABASE_URL`, `PDF_ENCRYPTION_KEY` (base64 de 32 bytes). Fora de
@@ -148,7 +189,8 @@ O código de verificação sai pelo `email-provider-services` do ecossistema (`P
 
 ## Segurança e privacidade
 
-PDF original e final **cifrados em repouso** (AES-256-GCM, nonce aleatório, contexto amarrado ao registro) e o CPF também.
+PDF original e final **cifrados em repouso** (AES-256-GCM, nonce aleatório, contexto amarrado ao registro), o CPF também, e
+os campos pessoais do histórico (chave por envelope).
 O log registra só contagens e códigos fixos: nunca PDF, token, código, e-mail ou nome. O log de acesso do uvicorn fica
 **desligado** (`--no-access-log`) porque o token está no caminho `/v1/assinaturas/{token}`; se houver proxy na frente,
 desligue também o log de acesso dele para essa rota. Sem segredo no repositório: os testes geram chaves em memória.
