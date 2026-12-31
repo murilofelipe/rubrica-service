@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -95,6 +96,51 @@ def test_cifra_amarrada_ao_contexto() -> None:
     with pytest.raises(ValueError):
         cipher.decrypt(blob, "b:original")  # blob copiado para outro registro não abre
     assert cipher.encrypt(b"conteudo", "a:original") != blob  # nonce novo a cada vez
+
+
+def test_email_provider_copia_assinada(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_post(url: str, **kw: Any) -> httpx.Response:
+        seen.update(url=url, **kw)
+        return httpx.Response(202, json={"id": "1", "status": "sent"})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    sender = EmailProviderSender("http://email:8080", "tok", "no-reply@exemplo.invalid", "Rubrica")
+    args = (
+        "a@exemplo.invalid",
+        "<i>Ana</i>",
+        "Contrato <b>\r\nBcc: x " + "y" * 600,
+        datetime(2026, 12, 31, 23, 5, tzinfo=timezone(timedelta(hours=-4))),
+        "ab" * 32,
+        b"%PDF-1.4 teste",
+        "envelope:signatario",
+    )
+    sender.send_signed(*args)
+    body = seen["json"]
+    assert seen["timeout"] == 60.0
+    assert body["to"] == "a@exemplo.invalid" and body["client"] == "rubrica-service"
+    assert body["idempotency_key"] == "envelope:signatario"
+    assert body["tags"] == [{"name": "tipo", "value": "documento_assinado"}]
+    assert body["attachments"] == [
+        {
+            "filename": "documento-assinado.pdf",
+            "content": base64.b64encode(b"%PDF-1.4 teste").decode(),
+        }
+    ]
+    assert body["subject"].startswith("Documento assinado: Contrato <b> Bcc: x y")
+    assert "\n" not in body["subject"] and "\r" not in body["subject"]
+    assert len(body["subject"]) <= 500
+    html = body["html"]
+    assert "&lt;i&gt;Ana&lt;/i&gt;" in html and "&lt;b&gt;" in html and "<i>" not in html
+    assert "01/01/2027 às 03:05 (UTC)" in html and "ab" * 32 in html
+    assert "ICP" not in html
+
+    monkeypatch.setattr(
+        httpx, "post", lambda *a, **k: httpx.Response(400, json={"error": "payload inválido"})
+    )
+    with pytest.raises(EmailUnavailable):
+        sender.send_signed(*args)
 
 
 def test_email_provider_contrato(monkeypatch: pytest.MonkeyPatch) -> None:

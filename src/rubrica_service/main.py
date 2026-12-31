@@ -77,7 +77,7 @@ def create_app(
     callback = callback or HttpCallbackNotifier(secrets_by_client)
     if email is None:
         if not settings.email_provider_url:  # só chega aqui em local/teste (ver validate_for_boot)
-            logger.warning("EMAIL_PROVIDER_SERVICE_URL ausente: envio de código fica indisponível")
+            logger.warning("EMAIL_PROVIDER_SERVICE_URL ausente: envio de e-mail fica indisponível")
         email = EmailProviderSender(
             settings.email_provider_url,
             settings.email_provider_token,

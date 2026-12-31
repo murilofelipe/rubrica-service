@@ -81,8 +81,19 @@ dado pessoal**; incidentes de segurança são comunicados pelo controlador à AN
 
 ### Transferência internacional
 
-Nenhuma pelo serviço. O e-mail do código passa pelo `email-provider-services` do ecossistema; se o provedor de e-mail final
-estiver fora do Brasil, a transferência é do controlador e precisa de base no art. 33 da LGPD (verificar no deploy).
+Os e-mails (código e cópia assinada) passam pelo `email-provider-services` do ecossistema; se o provedor de e-mail final
+estiver fora do Brasil, a transferência, **inclusive a do PDF assinado com os dados pessoais**, é do controlador e precisa de
+base no art. 33 da LGPD (verificar no deploy).
+
+### Cópia assinada por e-mail
+
+Concluído o envelope, o **PDF final, com os dados pessoais que ele contém**, vai anexado por e-mail a **todos** os
+signatários, pelo provedor de e-mail (possivelmente fora do Brasil). Consequências que o controlador deve considerar (e
+informar no aviso ao titular):
+
+- A página de evidências mostra os dados de **todos** os signatários a **cada um** deles.
+- O `DELETE` **não alcança** as caixas de e-mail dos destinatários nem a retenção do provedor de e-mail.
+- O `email-provider-services` não armazena os anexos (nem em log, nem na trilha de envios).
 
 ### Direitos do titular (art. 18)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -13,6 +14,9 @@ from rubrica_service import domain as d
 from rubrica_service.ports import EmailSender, PdfTools, Repository, RequestContext, Tx
 
 logger = logging.getLogger(__name__)
+
+# Esperas (s) entre as três tentativas de enviar a cópia assinada.
+SIGNED_COPY_RETRY_WAITS = (5, 30)
 
 
 def _utcnow() -> datetime:
@@ -410,3 +414,40 @@ class Signing:
         assert result is not None
         logger.info("assinatura registrada finalizado=%s", result.finalized)
         return result
+
+    def send_signed_copies(self, client: str, envelope_id: str) -> None:
+        """Manda a cada signatário a confirmação com o PDF final anexo. Roda depois da resposta
+        do último aceite: falha de e-mail nunca desfaz nem atrasa a assinatura."""
+        with self._repo.transaction() as tx:
+            envelope = tx.get_envelope(envelope_id, client)
+            pdf = None if envelope is None else tx.final_pdf(envelope_id)
+        # Sem PDF não há o que mandar (ex.: exclusão LGPD entre o aceite e este envio).
+        if envelope is None or envelope.status != d.ASSINADO or pdf is None:
+            return
+        sha256 = d.sha256_hex(pdf)
+        sent = failed = 0
+        for signer in envelope.signers:
+            assert signer.signed_at is not None
+            # ponytail: as tentativas vivem em memória e um reinício as perde; o próximo passo é
+            # uma fila no banco.
+            for wait in (*SIGNED_COPY_RETRY_WAITS, None):
+                try:
+                    self._email.send_signed(
+                        signer.email,
+                        signer.name,
+                        envelope.title,
+                        signer.signed_at,
+                        sha256,
+                        pdf,
+                        # Mesma chave nas repetições: o provedor não duplica o e-mail.
+                        f"{envelope.id}:{signer.id}",
+                    )
+                except d.EmailUnavailable:
+                    if wait is None:
+                        failed += 1
+                    else:
+                        time.sleep(wait)
+                else:
+                    sent += 1
+                    break
+        logger.info("copia assinada enviados=%d falhas=%d", sent, failed)

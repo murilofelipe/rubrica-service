@@ -35,6 +35,12 @@
   - [x] docs/conformidade.md
   - [ ] Advogada revisa texto de aceite, página de evidências e conformidade.md (ver Story 2.2)
 
+### Story 1.5: Cópia assinada por e-mail aos signatários [ENTREGUE na branch claude/project-thread-kw1gpp]
+- **Descrição:** concluído o envelope, cada signatário recebe a confirmação com o PDF final anexo.
+- **Tarefas:**
+  - [x] `send_signed` no provedor de e-mail, com anexo e `idempotency_key`
+  - [x] Envio em segundo plano com três tentativas; a assinatura não depende do e-mail
+
 ## Épico 2 — Para ir ao ar
 
 ### Story 2.1: Implantação alpha
@@ -51,6 +57,7 @@
 
 ## Épico 3 — Depois do MVP
 
+- [ ] Fila durável para reenvio da cópia assinada (hoje três tentativas em memória; um reinício as perde)
 - [ ] Reenvio do callback com fila/backoff (hoje uma tentativa; o cliente consulta o envelope)
 - [ ] Rotação da `PDF_ENCRYPTION_KEY` (chave versionada + recifra)
 - [ ] Rate limit compartilhado se houver mais de um processo

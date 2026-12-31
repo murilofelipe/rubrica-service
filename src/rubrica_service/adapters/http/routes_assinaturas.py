@@ -97,6 +97,7 @@ def build_signing_router(
         )
         if result.finalized:
             background.add_task(callback.notify, result.envelope)
+            background.add_task(signing.send_signed_copies, client, result.envelope.id)
         return {"status": "assinado"}
 
     return router

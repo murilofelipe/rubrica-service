@@ -27,7 +27,9 @@ plano nem academia.** Roda como app único no Coolify (Dockerfile, sem compose),
 ## Dependências
 
 - **`email-provider-services`** (central, seção 3.6): `POST /internal/emails/send` com `Authorization: Bearer <token>` e
-  `client: "rubrica-service"`; só envia o código de verificação. Fora do ar = 503 ao pedir o código.
+  `client: "rubrica-service"`; envia o código de verificação e a cópia assinada (PDF final em `attachments`). Exige a versão
+  do provedor **com anexos** (publicar o provedor antes: a antiga responde 400 ao campo). Fora do ar = 503 ao pedir o código;
+  a cópia assinada tem três tentativas e não afeta a assinatura.
 - **Postgres próprio** do app (migrations no boot).
 
 ## Contrato e JWT de serviço

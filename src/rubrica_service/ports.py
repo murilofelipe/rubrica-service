@@ -15,6 +15,19 @@ class EmailSender(Protocol):
         """Lança EmailUnavailable se o envio falhar."""
         ...
 
+    def send_signed(
+        self,
+        to: str,
+        name: str,
+        title: str,
+        signed_at: datetime,
+        sha256: str,
+        pdf: bytes,
+        idempotency_key: str,
+    ) -> None:
+        """Confirmação com o PDF final anexo. Lança EmailUnavailable se o envio falhar."""
+        ...
+
 
 class PdfTools(Protocol):
     def inspect(self, pdf: bytes) -> int:
