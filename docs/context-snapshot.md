@@ -12,6 +12,9 @@ já com o nome final `rubrica-service` (`aud=rubrica-service`, `scope=rubrica`).
   cancelar, excluir por `externalRef`), rotas internas `/v1/assinaturas/{token}` (dados, PDF, código por e-mail, aceite; o integrador as opera em nome do signatário), evidências por
   signatário, página de evidências (reportlab) anexada (pypdf), callback com HMAC, cifra AES-GCM em repouso, migrations com checksum.
 - Testes: pytest contra Postgres descartável (o conftest cria e apaga o próprio banco).
+- **Cópia assinada por e-mail** (31/12/2026): concluído o envelope, cada signatário recebe o PDF final anexo
+  (`Signing.send_signed_copies`, tarefa em segundo plano depois do aceite; 3 tentativas em memória). Exige o
+  `email-provider-services` com `attachments`.
 - **Não implantado.** Falta: linha no documento central do ecossistema, app e Postgres no Coolify (sem domínio público), variáveis,
   revisão jurídica do texto de aceite, da página de evidências e de `docs/conformidade.md`.
 

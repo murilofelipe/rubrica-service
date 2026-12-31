@@ -31,6 +31,7 @@ signatário abre a tela do integrador; o backend do integrador chama, em nome de
   POST /v1/assinaturas/{token}/codigo   envia o código de 6 dígitos ao e-mail do signatário
   POST /v1/assinaturas/{token}/aceite   código + nome (+ CPF) ──> assinatura registrada
 último signatário assina ──> página de evidências anexada, SHA-256 final, status ASSINADO, callback assinado (HMAC)
+                         └─> cada signatário recebe por e-mail a confirmação com o PDF final anexo
 integrador ── GET /v1/envelopes/{id} (confirma) ── GET /v1/envelopes/{id}/pdf
 ```
 
@@ -116,6 +117,14 @@ Sempre JSON `{"error": "...", "motivo": "..."}` sem stack trace nem eco do conte
 token bloqueado), 404, 409, 410 (expirado/cancelado), 411/413 (enquadramento), 415, 422, 429 (com `Retry-After`), 503
 (e-mail indisponível).
 
+### Cópia assinada por e-mail
+Quando o último signatário assina, **cada** signatário recebe um e-mail de confirmação com o PDF final (com a página de
+evidências) anexo, a data e hora (UTC) da própria assinatura e o SHA-256 do arquivo. Enquanto faltar alguém, ninguém
+recebe. O envio acontece depois da resposta do aceite: e-mail fora do ar não desfaz nem atrasa a assinatura. São até três
+tentativas por signatário (espera de 5 s e 30 s), com a mesma `idempotency_key` (`<envelopeId>:<id do signatário>`), e a
+falha de um não impede os outros; o log registra só as contagens. As tentativas ficam **em memória**: um reinício as perde
+(fila durável no `BACKLOG.md`), e o integrador continua podendo baixar o PDF em `GET /v1/envelopes/{id}/pdf`.
+
 ## Rotas de assinatura (`/v1/assinaturas/{token}`, JWT de serviço)
 
 O backend do integrador as chama em nome do signatário (o token é o que veio no link). Só vale para o cliente que criou
@@ -185,8 +194,9 @@ domínio público nem lê `X-Forwarded-For`.)
 4. Ao receber o callback (ou por consulta), confere `status == ASSINADO` em `GET /v1/envelopes/{id}` e baixa o PDF final.
 5. Retenção e exclusão (LGPD): o cliente decide o prazo e chama `DELETE /v1/envelopes?externalRef=...` ao fim dele.
 
-O código de verificação sai pelo `email-provider-services` do ecossistema (`POST /internal/emails/send`, `client: "rubrica-service"`).
-Ele responde 202 com o resultado em `status` (`sent` ou `failed`); só `sent` conta como código enviado.
+O código de verificação e a cópia assinada saem pelo `email-provider-services` do ecossistema (`POST /internal/emails/send`,
+`client: "rubrica-service"`; a cópia vai em `attachments`, que exige uma versão do provedor com anexos).
+Ele responde 202 com o resultado em `status` (`sent` ou `failed`); só `sent` conta como e-mail enviado.
 
 ## Segurança e privacidade
 
