@@ -102,7 +102,8 @@ def test_email_provider_contrato(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def fake_post(url: str, **kw: Any) -> httpx.Response:
         seen.update(url=url, **kw)
-        return httpx.Response(200, json={"id": "1", "status": "sent"})
+        # O provedor responde 202 sempre; o resultado real vem em `status`.
+        return httpx.Response(202, json={"id": "1", "status": "sent"})
 
     monkeypatch.setattr(httpx, "post", fake_post)
     sender = EmailProviderSender("http://email:8080", "tok", "no-reply@exemplo.invalid", "Rubrica")
@@ -113,7 +114,7 @@ def test_email_provider_contrato(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "123456" in seen["json"]["html"] and "&lt;b&gt;" in seen["json"]["html"]
 
     monkeypatch.setattr(
-        httpx, "post", lambda *a, **k: httpx.Response(200, json={"status": "failed"})
+        httpx, "post", lambda *a, **k: httpx.Response(202, json={"status": "failed"})
     )
     with pytest.raises(EmailUnavailable):
         sender.send_code("a@exemplo.invalid", "123456", "x")

@@ -186,6 +186,7 @@ domínio público nem lê `X-Forwarded-For`.)
 5. Retenção e exclusão (LGPD): o cliente decide o prazo e chama `DELETE /v1/envelopes?externalRef=...` ao fim dele.
 
 O código de verificação sai pelo `email-provider-services` do ecossistema (`POST /internal/emails/send`, `client: "rubrica-service"`).
+Ele responde 202 com o resultado em `status` (`sent` ou `failed`); só `sent` conta como código enviado.
 
 ## Segurança e privacidade
 
