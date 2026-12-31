@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,8 +16,12 @@ from fakes import FakeCallback, FakeEmail
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
+from rubrica_service.adapters.aes_cipher import AesGcmCipher
 from rubrica_service.adapters.http_callback import HttpCallbackNotifier, sign_body
+from rubrica_service.adapters.pdf_tools import PypdfReportlabTools
+from rubrica_service.adapters.postgres_repository import PostgresRepository
 from rubrica_service.domain import ACCEPT_TEXT, ACCEPT_TEXT_VERSION, Envelope
+from rubrica_service.use_cases import Signing
 
 EVID_HEADERS = {"X-Evidencia-Ip": EVID["ip"], "X-Evidencia-User-Agent": EVID["userAgent"]}
 
@@ -490,3 +495,106 @@ def test_dockerfile_sem_access_log() -> None:
     root = Path(__file__).parent.parent
     assert "--no-access-log" in (root / "Dockerfile").read_text()
     assert "--no-access-log" in (root / "Makefile").read_text()
+
+
+# --- Cópia assinada por e-mail ------------------------------------------------------------------
+TWO_SIGNERS = [
+    {"nome": "Maria da Silva", "email": "maria@exemplo.invalid"},
+    {"nome": "Joao Souza", "email": "joao@exemplo.invalid"},
+]
+
+
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Nenhum teste espera de verdade entre as tentativas."""
+    waits: list[float] = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    return waits
+
+
+def sign(
+    client: TestClient,
+    headers: dict[str, str],
+    token: str,
+    email: FakeEmail,
+    name: str = "Maria da Silva",
+) -> None:
+    r = accept(client, headers, token, ask_code(client, headers, token, email), name=name)
+    assert r.status_code == 200, r.text
+
+
+def test_quem_assina_recebe_o_pdf_final(
+    client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes, email: FakeEmail
+) -> None:
+    eid, (token,) = make(client, headers_a, pdf_bytes)
+    sign(client, headers_a, token, email)
+    envelope = client.get(f"/v1/envelopes/{eid}", headers=headers_a).json()
+    (copy,) = email.signed
+    assert copy["to"] == "maria@exemplo.invalid" and copy["name"] == "Maria da Silva"
+    assert hashlib.sha256(copy["pdf"]).hexdigest() == envelope["sha256Final"] == copy["sha256"]
+    assert len(email.sent) == 1  # o código continua à parte
+
+
+def test_com_dois_signatarios_so_envia_depois_de_todos(
+    client: TestClient, headers_a: dict[str, str], pdf_bytes: bytes, email: FakeEmail
+) -> None:
+    _, (first, second) = make(client, headers_a, pdf_bytes, signatarios=TWO_SIGNERS)
+    sign(client, headers_a, first, email)
+    assert email.signed_attempts == []
+    sign(client, headers_a, second, email, name="Joao Souza")
+    assert [c["to"] for c in email.signed] == ["maria@exemplo.invalid", "joao@exemplo.invalid"]
+    assert len(set(email.signed_attempts)) == 2
+
+
+def test_falha_no_email_nao_desfaz_a_assinatura(
+    client: TestClient,
+    headers_a: dict[str, str],
+    pdf_bytes: bytes,
+    email: FakeEmail,
+    sleeps: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO")
+    eid, (token,) = make(client, headers_a, pdf_bytes)
+    email.fail_signed_to = {"maria@exemplo.invalid"}
+    sign(client, headers_a, token, email)  # 200
+    assert client.get(f"/v1/envelopes/{eid}", headers=headers_a).json()["status"] == "ASSINADO"
+    assert len(email.signed_attempts) == 3 and len(set(email.signed_attempts)) == 1
+    assert sleeps == [5, 30]
+    log = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("rubrica_service"))
+    assert "copia assinada enviados=0 falhas=1" in log
+    assert "maria@exemplo.invalid" not in log and "Maria" not in log
+
+
+def test_falha_de_um_signatario_nao_bloqueia_o_outro(
+    client: TestClient,
+    headers_a: dict[str, str],
+    pdf_bytes: bytes,
+    email: FakeEmail,
+    sleeps: list[float],
+) -> None:
+    _, (first, second) = make(client, headers_a, pdf_bytes, signatarios=TWO_SIGNERS)
+    email.fail_signed_to = {"maria@exemplo.invalid"}
+    sign(client, headers_a, first, email)
+    sign(client, headers_a, second, email, name="Joao Souza")
+    assert [c["to"] for c in email.signed] == ["joao@exemplo.invalid"]
+    assert len(email.signed_attempts) == 4
+
+
+def test_copia_de_envelope_alheio_ou_excluido_nao_sai(
+    settings: Any,
+    client: TestClient,
+    headers_a: dict[str, str],
+    pdf_bytes: bytes,
+    email: FakeEmail,
+) -> None:
+    eid, (token,) = make(client, headers_a, pdf_bytes)
+    repo = PostgresRepository(settings.database_url, AesGcmCipher(settings.pdf_encryption_key))
+    signing = Signing(repo, PypdfReportlabTools(), email)
+    signing.send_signed_copies("cliente-a", eid)  # ainda pendente
+    sign(client, headers_a, token, email)
+    email.signed_attempts.clear()
+    signing.send_signed_copies("cliente-b", eid)
+    client.delete("/v1/envelopes?externalRef=contrato-1", headers=headers_a)
+    signing.send_signed_copies("cliente-a", eid)
+    assert email.signed_attempts == []
