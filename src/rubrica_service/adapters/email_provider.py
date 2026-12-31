@@ -47,7 +47,8 @@ class EmailProviderSender:
                 },
                 timeout=10.0,
             )
-            ok = response.status_code == 200 and response.json().get("status") == "sent"
+            # O provedor responde 202 mesmo quando falha; o resultado real vem em `status`.
+            ok = response.is_success and response.json().get("status") == "sent"
         except (httpx.HTTPError, ValueError):
             ok = False
         if not ok:
